@@ -47,7 +47,10 @@ func TestFinish(t *testing.T) {
 				return tc.commitErr
 			})
 			id := uuid.New()
-			initial := trip.Trip{ID: id, Status: tc.status}
+			initial := trip.Trip{
+				ID: id, UserID: uuid.New(), DriverID: uuid.New(), Status: tc.status,
+				Price: 1450, StartedAt: time.Date(2026, time.April, 2, 13, 0, 0, 0, time.UTC),
+			}
 			load := repo.EXPECT().GetForUpdate(txCtx, id).Return(initial, tc.getErr)
 			var saved trip.Trip
 			if tc.getErr == nil && tc.status == trip.StatusActive {
@@ -70,9 +73,9 @@ func TestFinish(t *testing.T) {
 				}
 			}
 			if tc.wantErr == nil {
-				events.EXPECT().Completed(ctx, gomock.Any()).Do(func(_ context.Context, id uuid.UUID) {
-					if !committed || id != saved.ID {
-						t.Fatalf("event before commit or with wrong trip ID: %s", id)
+				events.EXPECT().Completed(ctx, gomock.Any()).Do(func(_ context.Context, value trip.Trip) {
+					if !committed || value != saved {
+						t.Fatalf("event before commit or with wrong trip: got %+v, want %+v", value, saved)
 					}
 				})
 			}

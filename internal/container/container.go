@@ -11,6 +11,7 @@ import (
 	grpchealth "google.golang.org/grpc/health"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/config"
+	tripdomain "github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 	"github.com/DaleCoopTP/grishin_lab1/internal/gateway/push"
 	grpctransport "github.com/DaleCoopTP/grishin_lab1/internal/grpc"
 	grpctrip "github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip"
@@ -24,6 +25,7 @@ import (
 	httpcreate "github.com/DaleCoopTP/grishin_lab1/internal/http/trip/create"
 	httpfinish "github.com/DaleCoopTP/grishin_lab1/internal/http/trip/finish"
 	httpget "github.com/DaleCoopTP/grishin_lab1/internal/http/trip/get"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/kafka"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres/transaction"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/telemetry"
@@ -47,12 +49,19 @@ type Container struct {
 	closed         chan struct{}
 }
 
+type tripCompletion func(context.Context, tripdomain.Trip)
+
+func (fn tripCompletion) Completed(ctx context.Context, value tripdomain.Trip) { fn(ctx, value) }
+
 func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	logger := telemetry.NewLogger(cfg.LogLevel)
 	sdk := telemetry.NewSDK(ctx, logger)
-	var closePool func()
+	var closePool, closeBroker func()
 	var closePush func() error
 	closeResources := func(ctx context.Context) {
+		if closeBroker != nil {
+			closeBroker()
+		}
 		if closePush != nil {
 			if err := closePush(); err != nil {
 				logger.WarnContext(ctx, "Push Service connection close failed", "error", err)
@@ -88,6 +97,15 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	if err != nil {
 		return nil, err
 	}
+	broker, err := kafka.NewProducer(cfg.BrokerBrokers, cfg.BrokerRequestTimeout)
+	if err != nil {
+		return nil, err
+	}
+	closeBroker = broker.Close
+	tripPublisher, err := kafka.NewTripEvents(broker, cfg.TripEventsTopic, cfg.BrokerRequestTimeout, logger, meter)
+	if err != nil {
+		return nil, err
+	}
 	positionEvents, err := telemetry.NewPositionEvents(meter, logger)
 	if err != nil {
 		return nil, err
@@ -114,7 +132,10 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	}
 	createTrip := create.New(repository, txManager, events)
 	getTrip := get.New(repository)
-	finishTrip := finish.New(repository, txManager, events)
+	finishTrip := finish.New(repository, txManager, tripCompletion(func(ctx context.Context, value tripdomain.Trip) {
+		events.Completed(ctx, value.ID)
+		tripPublisher.Completed(ctx, value)
+	}))
 	savePosition := positionsave.New(repository, txManager, poller, positionEvents)
 	listPositions := positionlist.New(repository)
 	writer := response.New()

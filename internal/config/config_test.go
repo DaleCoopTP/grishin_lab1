@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,10 @@ const (
 	envPushAddr      = "PUSH_GRPC_ADDR"
 	pushAddr         = "127.0.0.1:9095"
 	envPushTimeout   = "PUSH_REQUEST_TIMEOUT"
+	envBrokerBrokers = "BROKER_BROKERS"
+	envBrokerTimeout = "BROKER_REQUEST_TIMEOUT"
+	envEventsTopic   = "TRIP_EVENTS_TOPIC"
+	eventsTopic      = "trip.events.v1"
 )
 
 func validEnv() map[string]string {
@@ -43,6 +48,9 @@ func validEnv() map[string]string {
 		envBatchSize:                 "100",
 		envPushAddr:                  pushAddr,
 		envPushTimeout:               "1s",
+		envBrokerBrokers:             "localhost:19092, [::1]:29092",
+		envBrokerTimeout:             "3s",
+		envEventsTopic:               eventsTopic,
 	}
 }
 
@@ -72,6 +80,10 @@ func TestLoadReadsServiceSettings(t *testing.T) {
 	if cfg.PushGRPCAddr != pushAddr || cfg.PushRequestTimeout != time.Second {
 		t.Fatalf("push: got %q and %s", cfg.PushGRPCAddr, cfg.PushRequestTimeout)
 	}
+	if !slices.Equal(cfg.BrokerBrokers, []string{"localhost:19092", "[::1]:29092"}) ||
+		cfg.BrokerRequestTimeout != 3*time.Second || cfg.TripEventsTopic != eventsTopic {
+		t.Fatalf("broker: got %v, %s and %q", cfg.BrokerBrokers, cfg.BrokerRequestTimeout, cfg.TripEventsTopic)
+	}
 }
 
 func TestLoadRejectsInvalidServiceSettings(t *testing.T) {
@@ -96,6 +108,11 @@ func TestLoadRejectsInvalidServiceSettings(t *testing.T) {
 		{name: "push address without port", env: envPushAddr, value: "localhost", want: envPushAddr},
 		{name: "push address with invalid port", env: envPushAddr, value: "localhost:65536", want: envPushAddr},
 		{name: "negative push timeout", env: envPushTimeout, value: "-1s", want: "PUSH_REQUEST_TIMEOUT must be positive"},
+		{name: "missing brokers", env: envBrokerBrokers, value: "", want: "BROKER_BROKERS is required"},
+		{name: "malformed broker", env: envBrokerBrokers, value: "localhost:19092,broker", want: envBrokerBrokers},
+		{name: "empty broker", env: envBrokerBrokers, value: "localhost:19092,", want: envBrokerBrokers},
+		{name: "zero broker timeout", env: envBrokerTimeout, value: "0s", want: "BROKER_REQUEST_TIMEOUT must be positive"},
+		{name: "missing events topic", env: envEventsTopic, value: "", want: "TRIP_EVENTS_TOPIC is required"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

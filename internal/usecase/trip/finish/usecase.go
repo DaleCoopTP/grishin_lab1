@@ -41,7 +41,7 @@ func (s *Usecase) Finish(ctx context.Context, id uuid.UUID) (tripdomain.Trip, er
 		return tripdomain.Trip{}, fmt.Errorf("finish trip: %w", err)
 	}
 	if s.events != nil {
-		s.events.Completed(ctx, trip.ID)
+		s.events.Completed(ctx, trip)
 	}
 	return trip, nil
 }

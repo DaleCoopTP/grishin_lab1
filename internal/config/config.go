@@ -32,6 +32,9 @@ type Config struct {
 	PositionScanBatchSize   int
 	PushGRPCAddr            string
 	PushRequestTimeout      time.Duration
+	BrokerBrokers           []string
+	BrokerRequestTimeout    time.Duration
+	TripEventsTopic         string
 }
 
 func Load() (Config, error) {
@@ -56,8 +59,11 @@ func Load() (Config, error) {
 		PositionWorkers:         r.positiveInt("POSITION_WORKERS"),
 		PositionQueueSize:       r.positiveInt("POSITION_QUEUE_SIZE"),
 		PositionScanBatchSize:   r.positiveInt("POSITION_SCAN_BATCH_SIZE"),
-		PushGRPCAddr:            r.pushAddress("PUSH_GRPC_ADDR"),
+		PushGRPCAddr:            r.address("PUSH_GRPC_ADDR"),
 		PushRequestTimeout:      r.duration("PUSH_REQUEST_TIMEOUT"),
+		BrokerBrokers:           r.brokerAddresses("BROKER_BROKERS"),
+		BrokerRequestTimeout:    r.duration("BROKER_REQUEST_TIMEOUT"),
+		TripEventsTopic:         r.required("TRIP_EVENTS_TOPIC"),
 	}
 	if r.err != nil {
 		return Config{}, r.err
@@ -147,15 +153,33 @@ func (r *envReader) positiveInt(name string) int {
 	return parsed
 }
 
-func (r *envReader) pushAddress(name string) string {
+func (r *envReader) address(name string) string {
 	value := r.required(name)
-	if r.err != nil {
-		return ""
-	}
-	host, port, splitErr := net.SplitHostPort(value)
-	number, portErr := strconv.ParseUint(port, 10, 16)
-	if splitErr != nil || host == "" || strings.ContainsAny(host, "/?#@ \t\r\n") || portErr != nil || number == 0 {
+	if r.err == nil && !validAddress(value) {
 		r.err = fmt.Errorf("%s must be a host and port", name)
 	}
 	return value
+}
+
+func (r *envReader) brokerAddresses(name string) []string {
+	value := r.required(name)
+	if r.err != nil {
+		return nil
+	}
+	addresses := strings.Split(value, ",")
+	for i, address := range addresses {
+		address = strings.TrimSpace(address)
+		if !validAddress(address) {
+			r.err = fmt.Errorf("%s must contain comma-separated host:port addresses", name)
+			return nil
+		}
+		addresses[i] = address
+	}
+	return addresses
+}
+
+func validAddress(value string) bool {
+	host, port, splitErr := net.SplitHostPort(value)
+	number, portErr := strconv.ParseUint(port, 10, 16)
+	return splitErr == nil && host != "" && !strings.ContainsAny(host, "/?#@ \t\r\n") && portErr == nil && number != 0
 }

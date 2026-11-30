@@ -149,13 +149,13 @@ func (m *MocktripEvents) EXPECT() *MocktripEventsMockRecorder {
 }
 
 // Completed mocks base method.
-func (m *MocktripEvents) Completed(ctx context.Context, id uuid.UUID) {
+func (m *MocktripEvents) Completed(ctx context.Context, value trip.Trip) {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "Completed", ctx, id)
+	m.ctrl.Call(m, "Completed", ctx, value)
 }
 
 // Completed indicates an expected call of Completed.
-func (mr *MocktripEventsMockRecorder) Completed(ctx, id any) *gomock.Call {
+func (mr *MocktripEventsMockRecorder) Completed(ctx, value any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Completed", reflect.TypeOf((*MocktripEvents)(nil).Completed), ctx, id)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Completed", reflect.TypeOf((*MocktripEvents)(nil).Completed), ctx, value)
 }

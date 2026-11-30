@@ -22,5 +22,5 @@ type txManager interface {
 }
 
 type tripEvents interface {
-	Completed(ctx context.Context, id uuid.UUID)
+	Completed(ctx context.Context, value trip.Trip)
 }

@@ -73,7 +73,7 @@ make run
 ```
 
 `tripgoctl environment start` записывает в `.env` адреса БД, коллектора и Push
-Service (`PUSH_GRPC_ADDR`). `make run` сначала загружает безопасные значения из
+Service (`PUSH_GRPC_ADDR`) и брокера (`BROKER_BROKERS`). `make run` загружает безопасные значения из
 `.env.example`, потом значения из `.env`. Пароли и локальные файлы `.env` и
 `.tripgo/` в Git не попадают. Если обязательной переменной нет, сервис
 завершается с ошибкой. Остановить его можно через `SIGINT` (`Ctrl+C`) или
@@ -123,6 +123,9 @@ reflection и health check, который переключается на `NOT_
 | `POSITION_SCAN_BATCH_SIZE` | сколько поездок сканер читает одним запросом | `100` |
 | `PUSH_GRPC_ADDR` | gRPC-адрес Push Service в формате `host:port` | `localhost:9095` |
 | `PUSH_REQUEST_TIMEOUT` | таймаут одного запроса в Push Service | `1s` |
+| `BROKER_BROKERS` | адреса Kafka в формате `host:port` через запятую | `localhost:19092` |
+| `BROKER_REQUEST_TIMEOUT` | время ожидания подтверждения от Kafka | `3s` |
+| `TRIP_EVENTS_TOPIC` | топик событий поездок | `trip.events.v1` |
 | `OTEL_SERVICE_NAME` | имя сервиса в телеметрии | `trip-service` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | адрес коллектора | из `.env` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | протокол экспорта | `http/protobuf` или `grpc` |
@@ -443,6 +446,25 @@ Unit-тесты `internal/worker/positions` проходят по всем сц�
 используется, а в пакетах воркера и гейтвея подключён `goleak.VerifyTestMain`.
 Интеграционные тесты проверяют выборку, батчи, план запроса и то, что
 координата сохраняется атомарно и откатывается при ошибке.
+
+## Событие о завершении поездки
+
+После коммита в PostgreSQL `FinishTrip` через HTTP или gRPC публикует JSON
+`trip.completed` в `TRIP_EVENTS_TOPIC`. Ключ записи — `trip_id`.
+Заголовки `event_type`, `event_id` и `content-type: application/json`
+соответствуют [контракту событий](contracts/events/README.md#tripeventsv1--событие-о-завершении-поездки).
+
+Время ожидания подтверждения Kafka ограничено `BROKER_REQUEST_TIMEOUT`.
+Если сервис остановится после коммита и до записи в Kafka либо брокер отклонит
+запись, событие может потеряться. При истечении таймаута результат записи может
+быть неизвестен. Ошибка публикации видна в логе `Error` и в
+`tripgo.events.published{result="error"}`. Поездка остаётся завершённой,
+а HTTP-клиент получает `200`. `messaging.publish.duration` измеряет ожидание
+в секундах по топику.
+
+Чтобы проверить публикацию, завершите поездку и откройте `trip.events.v1`
+в Redpanda Console. Ссылку или команду `rpk` для окружения показывает
+`tripgoctl connect`.
 
 ## Запуск в Docker
 
