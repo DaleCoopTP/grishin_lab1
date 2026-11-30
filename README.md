@@ -1,14 +1,61 @@
-# Trip Service — лабораторная работа 1
+# Trip Service
 
 Сервис создаёт поездки, возвращает их по ID и завершает. HTTP API задан в
 [`contracts/openapi/trip-service.openapi.yaml`](contracts/openapi/trip-service.openapi.yaml),
-данные хранятся в PostgreSQL. Материалы курса сохранены в [`homework/`](homework/)
-и [`lectures-and-practice/`](lectures-and-practice/).
+данные хранятся в PostgreSQL. Текущая архитектура описана в
+[`docs/architecture.md`](docs/architecture.md). Материалы курса сохранены в
+[`docs/course/homework/`](docs/course/homework/) и
+[`docs/course/lectures-and-practice/`](docs/course/lectures-and-practice/).
+
+## Структура репозитория
+
+```text
+cmd/                  точка входа сервиса
+internal/             реализация сервиса и тесты
+migrations/           SQL-миграции goose
+api/                  конфигурация генерации HTTP API
+contracts/            контракты, используемые сервисом
+docs/
+  architecture.md     описание текущей архитектуры
+  course/
+    homework/         задания, требования и справочные материалы курса
+    lectures-and-practice/  лекции и практические задания
+go.mod, go.sum        модуль Go и зависимости
+Makefile              запуск, миграции, генерация и тесты
+Dockerfile            сборка контейнера сервиса
+environment.toml      состав локального окружения
+.env.example          пример конфигурации
+README.md             описание и инструкция запуска
+```
+
+Все лабораторные последовательно развивают один сервис. Копия контрактов в
+`docs/course/homework/contracts/` относится к материалам курса; генерация кода
+сервиса использует корневой `contracts/`.
+
+## Архитектура
+
+```text
+HTTP-хендлер → usecase → домен
+                  │
+                  └─ контракт репозитория ← PostgreSQL-репозиторий
+```
+
+У создания, чтения и завершения поездки свои пакеты на слоях HTTP и usecase.
+HTTP разбирает запросы и преобразует ошибки через `http/domainerror`. Usecase
+управляет транзакциями и вызывает доменные правила. Домен отвечает за валидацию
+поездки и переход статуса. Репозиторий выполняет SQL через пул или транзакцию
+из контекста.
+
+Интерфейсы лежат в `contract.go` потребителя. Хендлер описывает нужный ему
+usecase, а usecase — нужные ему операции репозитория и менеджера транзакций.
+Так каждый пакет зависит только от операций, которые вызывает, и тестируется
+с заменой этих зависимостей. `internal/container` вручную связывает реализации,
+`main` загружает конфигурацию и управляет запуском и остановкой.
 
 ## Запуск
 
 Нужны Go **1.25.7+** и установленный [`tripgoctl`](https://github.com/course-go-autumn-2026/course-infra).
-Для ЛР1 окружение поднимает только PostgreSQL. Из корня репозитория выполните:
+Окружение ЛР2 поднимает PostgreSQL и стек observability. Из корня репозитория выполните:
 
 ```bash
 tripgoctl cluster start          # один раз на машине
@@ -18,7 +65,7 @@ make migrate
 make run
 ```
 
-`tripgoctl environment start` создаёт `.env` с адресом БД. `make run` сначала
+`tripgoctl environment start` создаёт `.env` с адресами БД и коллектора. `make run` сначала
 загружает безопасные значения из `.env.example`, затем значения из `.env`.
 Пароли и локальные файлы `.env` и `.tripgo/` в Git не попадают. При отсутствии
 обязательной переменной сервис завершается с ошибкой. Для остановки отправьте
@@ -56,28 +103,65 @@ curl -i localhost:8080/ready
 | `DATABASE_MAX_CONN_LIFETIME` | срок жизни соединения | `30m` |
 | `DATABASE_CONNECT_TIMEOUT` | подключение и стартовый `Ping` | `5s` |
 | `DATABASE_QUERY_TIMEOUT` | запросы и транзакции | `3s` |
+| `OTEL_SERVICE_NAME` | имя сервиса в телеметрии | `trip-service` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | адрес коллектора | из `.env` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | протокол экспорта | `http/protobuf` или `grpc` |
+| `OTEL_TRACES_SAMPLER` | правило сэмплирования | `parentbased_always_on` |
+| `OTEL_METRIC_EXPORT_INTERVAL` | интервал экспорта метрик в миллисекундах | `60000` |
+
+При пустом `OTEL_EXPORTER_OTLP_ENDPOINT` сервис запускается с локальным
+логированием.
 
 ## Команды и проверка
 
 ```bash
 go build ./...
-make generate       # заново сгенерировать API-код из OpenAPI
-make migrate        # применить миграции
-make migrate-down   # откатить одну миграцию; повторить для второй
-make test           # go test -race ./...
+make generate
+make migrate
+make migrate-down
+make lint
+make test
 ```
 
-Интеграционные тесты используют отдельную переменную `TEST_DATABASE_URL`. Без неё
-они пропускаются; для полного прогона подготовьте **отдельную тестовую БД**,
-примените к ней миграции, задайте `TEST_DATABASE_URL` с её адресом и запустите
-`make test`. Тесты создают поездки и временный триггер, затем удаляют их. Команда
-`make generate` должна оставлять `internal/generated/api.gen.go` без изменений.
+`make test` запускает unit-тесты с `-race` и печатает покрытие по пакетам и по
+проекту. Порог ЛР2 для каждого пакета домена и usecase составляет 50%.
+`make generate` обновляет OpenAPI-код и `gomock`-моки рядом с контрактами.
+`make lint` использует [golangci-lint v2.15.0](https://github.com/golangci/golangci-lint/releases/tag/v2.15.0)
+из `PATH` и проверяет границы слоёв, форматирование и код с тегом `integration`.
+
+Для интеграционных тестов создайте **отдельную тестовую БД** на PostgreSQL из
+окружения `tripgoctl`. Экспортируйте `TEST_DATABASE_URL` с её адресом, примените
+текущие миграции и запустите проверки.
+
+```bash
+go tool goose -dir migrations postgres "$TEST_DATABASE_URL" up
+make test-integration
+make test TEST_FLAGS=-count=2
+make test-integration TEST_FLAGS=-count=2
+```
+
+`make test-integration` требует `TEST_DATABASE_URL` и запускает тесты с
+`-race -tags=integration`. Тесты создают и удаляют собственные данные, включая
+временный триггер для проверки отката.
 
 Для ручной проверки отправьте `POST /api/v1/trips` с телом из
-[условия ЛР1](homework/tasks/01-http-and-postgres/README.md), затем запросите
+[условия ЛР1](docs/course/homework/tasks/01-http-and-postgres/README.md), затем запросите
 `GET /api/v1/trips/{tripId}` и `POST /api/v1/trips/{tripId}/finish`.
 Повторное создание поездки для занятого водителя возвращает `409 driver_busy`,
 повторное завершение — `409 trip_completed`.
+
+### Проверка телеметрии
+
+1. Откройте Jaeger и Grafana по адресам из `tripgoctl connect`. Создайте поездку
+   и скопируйте `trace_id` из строки `request handled` для ответа `201`. В Jaeger
+   откройте `/trace/<trace_id>`. Под `POST /api/v1/trips` видны спаны PostgreSQL,
+   включая вставки в `trips` и `trip_status_history`.
+2. В Grafana откройте Explore и выберите Prometheus. Гистограмма HTTP доступна
+   как `http_server_request_duration_seconds_bucket`, счётчик создания — как
+   `tripgo_trips_created_total`. По умолчанию SDK экспортирует метрики раз в минуту.
+3. Для проверки отказа временно масштабируйте только deployment коллектора до
+   нуля в `tripgo-lab-02` в контексте `kind-tripgo-local`. Проверьте `/ready` и
+   запрос к поездкам, затем восстановите исходное число реплик коллектора.
 
 ## Идемпотентное создание
 
