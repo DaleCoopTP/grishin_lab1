@@ -4,11 +4,13 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/mock/gomock"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
+	"github.com/DaleCoopTP/grishin_lab1/internal/model"
 	"github.com/DaleCoopTP/grishin_lab1/internal/usecase/position/list"
 )
 
@@ -33,7 +35,7 @@ func TestList(t *testing.T) {
 			ctx := t.Context()
 			get := repo.EXPECT().Get(ctx, tripID).Return(trip.Trip{ID: tripID}, tc.getErr)
 			if tc.getErr == nil {
-				repo.EXPECT().ListPositions(ctx, tripID).After(get).Return(tc.want, tc.listErr)
+				repo.EXPECT().ListPositions(ctx, tripID, model.PositionFilter{}).After(get).Return(tc.want, tc.listErr)
 			}
 			got, err := list.New(repo).List(ctx, tripID)
 			wantErr := tc.getErr
@@ -45,6 +47,28 @@ func TestList(t *testing.T) {
 			}
 			if wantErr == nil && !slices.Equal(got, tc.want) {
 				t.Fatalf("List: got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestListFilteredValidatesBeforeReadingTrip(t *testing.T) {
+	from := time.Date(2026, time.April, 2, 13, 0, 0, 0, time.UTC)
+	earlier := from.Add(-time.Minute)
+	cases := []struct {
+		field  string
+		filter model.PositionFilter
+	}{
+		{field: "limit", filter: model.PositionFilter{Limit: -1}},
+		{field: "to", filter: model.PositionFilter{From: &from, To: &earlier}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.field, func(t *testing.T) {
+			repo := NewMockpositionRepository(gomock.NewController(t))
+			_, err := list.New(repo).ListFiltered(t.Context(), uuid.New(), tc.filter)
+			var validation *trip.ValidationError
+			if !errors.As(err, &validation) || validation.Field != tc.field {
+				t.Fatalf("ListFiltered: got %v, want validation error for %s", err, tc.field)
 			}
 		})
 	}

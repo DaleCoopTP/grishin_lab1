@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	trip "github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
+	model "github.com/DaleCoopTP/grishin_lab1/internal/model"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -58,16 +59,16 @@ func (mr *MockpositionRepositoryMockRecorder) Get(ctx, id any) *gomock.Call {
 }
 
 // ListPositions mocks base method.
-func (m *MockpositionRepository) ListPositions(ctx context.Context, tripID uuid.UUID) ([]trip.Position, error) {
+func (m *MockpositionRepository) ListPositions(ctx context.Context, tripID uuid.UUID, filter model.PositionFilter) ([]trip.Position, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ListPositions", ctx, tripID)
+	ret := m.ctrl.Call(m, "ListPositions", ctx, tripID, filter)
 	ret0, _ := ret[0].([]trip.Position)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ListPositions indicates an expected call of ListPositions.
-func (mr *MockpositionRepositoryMockRecorder) ListPositions(ctx, tripID any) *gomock.Call {
+func (mr *MockpositionRepositoryMockRecorder) ListPositions(ctx, tripID, filter any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPositions", reflect.TypeOf((*MockpositionRepository)(nil).ListPositions), ctx, tripID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPositions", reflect.TypeOf((*MockpositionRepository)(nil).ListPositions), ctx, tripID, filter)
 }

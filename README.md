@@ -61,7 +61,7 @@ usecase, usecase описывает нужные ему операции реп�
 ## Запуск
 
 Нужны Go 1.25.7+ и установленный [`tripgoctl`](https://github.com/course-go-autumn-2026/course-infra).
-Окружение ЛР3 поднимает PostgreSQL, стек observability и заглушку Push Service.
+Окружение ЛР4 поднимает PostgreSQL, стек observability, заглушку Push Service и Redpanda.
 Из корня репозитория выполните:
 
 ```bash
@@ -140,8 +140,9 @@ make test
 
 `make test` запускает unit-тесты с `-race` и печатает покрытие по пакетам и по
 всему проекту. По требованию ЛР2 у каждого пакета домена и usecase покрытие
-должно быть не ниже 50%. `make generate` обновляет OpenAPI-код и `gomock`-моки
-рядом с контрактами. `make lint` берёт [golangci-lint v2.15.0](https://github.com/golangci/golangci-lint/releases/tag/v2.15.0)
+должно быть не ниже 50%. `make generate` обновляет OpenAPI-код, `gomock`-моки и protobuf-код для Trip Service
+и Push Service. Для protobuf-генерации нужен `protoc` в `PATH` (например,
+`brew install protobuf`). Версии плагинов зафиксированы в `go.mod`. `make lint` берёт [golangci-lint v2.15.0](https://github.com/golangci/golangci-lint/releases/tag/v2.15.0)
 из `PATH` и проверяет границы слоёв, форматирование и код с тегом `integration`.
 
 Для интеграционных тестов создайте отдельную тестовую БД на PostgreSQL из

@@ -24,6 +24,7 @@ import (
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres/transaction"
 	"github.com/DaleCoopTP/grishin_lab1/internal/model"
 	triprepository "github.com/DaleCoopTP/grishin_lab1/internal/repository/trip"
+	positionlist "github.com/DaleCoopTP/grishin_lab1/internal/usecase/position/list"
 	positionsave "github.com/DaleCoopTP/grishin_lab1/internal/usecase/position/save"
 )
 
@@ -84,7 +85,8 @@ func TestSavePositionUpdatesLastPositionAt(t *testing.T) {
 		t.Fatalf("last_position_at after fresh point: got %v, want %s", got, fresh)
 	}
 
-	if _, err := save.Save(ctx, trip.ID, point, late); err != nil {
+	second, err := save.Save(ctx, trip.ID, point, late)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got := lastPositionAt(t, ctx, pool, trip.ID); got == nil || !got.Equal(fresh) {
@@ -94,12 +96,33 @@ func TestSavePositionUpdatesLastPositionAt(t *testing.T) {
 		t.Fatalf("pending requests were not cancelled after commit: %v", pending.cancelled)
 	}
 
-	route, err := repo.ListPositions(ctx, trip.ID)
+	route, err := repo.ListPositions(ctx, trip.ID, model.PositionFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(route) != 2 || !route[0].RecordedAt.Equal(late) || !route[1].RecordedAt.Equal(fresh) {
 		t.Fatalf("route is not ordered by recorded_at: %+v", route)
+	}
+
+	afterLate := late.Add(time.Nanosecond)
+	list := positionlist.New(repo)
+	for _, tc := range []struct {
+		name   string
+		filter model.PositionFilter
+		wantID int64
+	}{
+		{name: "inclusive from and exclusive to", filter: model.PositionFilter{From: &late, To: &fresh}, wantID: second.ID},
+		{name: "limit after ordering", filter: model.PositionFilter{Limit: 1}, wantID: second.ID},
+		{name: "from without to", filter: model.PositionFilter{From: &fresh}, wantID: first.ID},
+		{name: "sub-microsecond lower bound", filter: model.PositionFilter{From: &afterLate}, wantID: first.ID},
+		{name: "sub-microsecond upper bound", filter: model.PositionFilter{To: &afterLate}, wantID: second.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := list.ListFiltered(ctx, trip.ID, tc.filter)
+			if err != nil || len(got) != 1 || got[0].ID != tc.wantID {
+				t.Fatalf("ListFiltered: got %+v, %v, want position %d", got, err, tc.wantID)
+			}
+		})
 	}
 
 	if _, err := usecases.finish.Finish(ctx, trip.ID); err != nil {
