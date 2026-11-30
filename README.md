@@ -73,7 +73,7 @@ make run
 ```
 
 `tripgoctl environment start` записывает в `.env` адреса БД, коллектора и Push
-Service (`PUSH_HTTP_URL`). `make run` сначала загружает безопасные значения из
+Service (`PUSH_GRPC_ADDR`). `make run` сначала загружает безопасные значения из
 `.env.example`, потом значения из `.env`. Пароли и локальные файлы `.env` и
 `.tripgo/` в Git не попадают. Если обязательной переменной нет, сервис
 завершается с ошибкой. Остановить его можно через `SIGINT` (`Ctrl+C`) или
@@ -121,7 +121,7 @@ reflection и health check, который переключается на `NOT_
 | `POSITION_WORKERS` | число воркеров опроса | `4` |
 | `POSITION_QUEUE_SIZE` | ёмкость очереди опроса | `100` |
 | `POSITION_SCAN_BATCH_SIZE` | сколько поездок сканер читает одним запросом | `100` |
-| `PUSH_HTTP_URL` | адрес Push Service | из `.env` |
+| `PUSH_GRPC_ADDR` | gRPC-адрес Push Service в формате `host:port` | `localhost:9095` |
 | `PUSH_REQUEST_TIMEOUT` | таймаут одного запроса в Push Service | `1s` |
 | `OTEL_SERVICE_NAME` | имя сервиса в телеметрии | `trip-service` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | адрес коллектора | из `.env` |
@@ -345,23 +345,23 @@ Execution Time: 0.090 ms
 
 ### Гейтвей
 
-У клиента свой `http.Client` с общим таймаутом и отдельными таймаутами на
-подключение, TLS и ожидание заголовков; `http.DefaultClient` не используется.
-Тело ответа всегда дочитывается и закрывается. На любой ответ кроме `202`
-клиент возвращает `*push.StatusError` с кодом, а ошибку транспорта оборачивает,
-и через `errors.As` их можно различить.
+Гейтвей использует gRPC-вызов `PushService/SendPush` для всех команд воркеров.
+Они разделяют одно соединение, созданное при старте сервиса. Для каждого
+вызова клиент задаёт `PUSH_REQUEST_TIMEOUT`. Коды `UNAVAILABLE`,
+`DEADLINE_EXCEEDED` и `RESOURCE_EXHAUSTED` видны в логе воркера и различаются
+по атрибуту `rpc.grpc.status_code` метрики `rpc.client.duration`.
 
 ### Остановка
 
 Порядок остановки задан в `cmd/trip-service/main.go`, и всё укладывается в общий
 `SHUTDOWN_TIMEOUT`:
 
-1. HTTP-сервер перестаёт принимать запросы и ждёт текущие;
+1. HTTP- и gRPC-серверы перестают принимать запросы и ждут текущие;
 2. сканер останавливается, и новые задачи больше не появляются;
 3. воркеры дорабатывают то, что уже стоит в очереди. Если бюджет кончился,
    текущие запросы отменяются, а лог и ошибка остановки показывают, сколько
    задач осталось необработанными;
-4. закрываются HTTP-клиент Push Service, телеметрия и пул БД.
+4. закрываются gRPC-соединение с Push Service, телеметрия и пул БД.
 
 В обратном порядке закрытый пул БД оборвал бы сканер посреди обхода, а воркеры
 потеряли бы задачи из очереди. Сам сигнал воркеров не прерывает, они
@@ -417,11 +417,10 @@ Push Service отвечает медленнее, чем воркеры успе
 3. создайте 200 поездок при `POSITION_QUEUE_SIZE=10`: `dropped` растёт, а сервис
    продолжает отвечать;
 4. задайте заглушке задержку и после проверки верните её. Адрес admin API
-   показан в строке `Push admin` вывода `tripgoctl connect`. В `.env` его нет, но
-   в окружении ЛР3 он совпадает с `PUSH_HTTP_URL`:
+   показан в строке `Push admin` вывода `tripgoctl connect`. Используйте этот
+   URL как `PUSH_ADMIN_URL`:
 
    ```bash
-   PUSH_ADMIN_URL=$PUSH_HTTP_URL
    curl -fsS -X POST "$PUSH_ADMIN_URL/admin/behaviour" -H 'content-type: application/json' -d '{"latency_ms":5000}'
    curl -fsS -X POST "$PUSH_ADMIN_URL/admin/behaviour" -H 'content-type: application/json' -d '{"latency_ms":0}'
    ```

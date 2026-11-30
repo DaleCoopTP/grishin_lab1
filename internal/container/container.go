@@ -7,9 +7,6 @@ import (
 	"net/http"
 	"sync"
 
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-	metricnoop "go.opentelemetry.io/otel/metric/noop"
-	"go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc"
 	grpchealth "google.golang.org/grpc/health"
 
@@ -53,10 +50,13 @@ type Container struct {
 func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	logger := telemetry.NewLogger(cfg.LogLevel)
 	sdk := telemetry.NewSDK(ctx, logger)
-	var closePool, closePush func()
+	var closePool func()
+	var closePush func() error
 	closeResources := func(ctx context.Context) {
 		if closePush != nil {
-			closePush()
+			if err := closePush(); err != nil {
+				logger.WarnContext(ctx, "Push Service connection close failed", "error", err)
+			}
 		}
 		if err := sdk.Shutdown(ctx); err != nil {
 			logger.WarnContext(ctx, "telemetry shutdown failed", "error.type", fmt.Sprintf("%T", err))
@@ -92,14 +92,10 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	if err != nil {
 		return nil, err
 	}
-	pushClient := push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout, push.WithTransport(func(next http.RoundTripper) http.RoundTripper {
-		return otelhttp.NewTransport(next,
-			otelhttp.WithTracerProvider(sdk.Traces),
-			otelhttp.WithMeterProvider(metricnoop.NewMeterProvider()),
-			otelhttp.WithPropagators(propagation.TraceContext{}),
-			otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string { return "push " + r.Method + " " + r.URL.Path }),
-		)
-	}))
+	pushClient, err := push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, sdk.Traces.Tracer("trip-service/push"), meter)
+	if err != nil {
+		return nil, err
+	}
 	closePush = pushClient.Close
 	positionRequests, err := telemetry.NewPositionRequests(meter)
 	if err != nil {

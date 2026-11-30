@@ -3,7 +3,7 @@ package config
 import (
 	"fmt"
 	"log/slog"
-	"net/url"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -30,7 +30,7 @@ type Config struct {
 	PositionWorkers         int
 	PositionQueueSize       int
 	PositionScanBatchSize   int
-	PushHTTPURL             string
+	PushGRPCAddr            string
 	PushRequestTimeout      time.Duration
 }
 
@@ -56,7 +56,7 @@ func Load() (Config, error) {
 		PositionWorkers:         r.positiveInt("POSITION_WORKERS"),
 		PositionQueueSize:       r.positiveInt("POSITION_QUEUE_SIZE"),
 		PositionScanBatchSize:   r.positiveInt("POSITION_SCAN_BATCH_SIZE"),
-		PushHTTPURL:             r.httpURL("PUSH_HTTP_URL"),
+		PushGRPCAddr:            r.pushAddress("PUSH_GRPC_ADDR"),
 		PushRequestTimeout:      r.duration("PUSH_REQUEST_TIMEOUT"),
 	}
 	if r.err != nil {
@@ -147,18 +147,15 @@ func (r *envReader) positiveInt(name string) int {
 	return parsed
 }
 
-func (r *envReader) httpURL(name string) string {
+func (r *envReader) pushAddress(name string) string {
 	value := r.required(name)
 	if r.err != nil {
 		return ""
 	}
-	parsed, err := url.Parse(value)
-	if err != nil {
-		r.err = fmt.Errorf("%s: %w", name, err)
-		return ""
+	host, port, splitErr := net.SplitHostPort(value)
+	number, portErr := strconv.ParseUint(port, 10, 16)
+	if splitErr != nil || host == "" || strings.ContainsAny(host, "/?#@ \t\r\n") || portErr != nil || number == 0 {
+		r.err = fmt.Errorf("%s must be a host and port", name)
 	}
-	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		r.err = fmt.Errorf("%s must be an absolute http or https URL", name)
-	}
-	return strings.TrimRight(value, "/")
+	return value
 }

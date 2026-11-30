@@ -15,7 +15,8 @@ const (
 	envWorkers       = "POSITION_WORKERS"
 	envQueueSize     = "POSITION_QUEUE_SIZE"
 	envBatchSize     = "POSITION_SCAN_BATCH_SIZE"
-	envPushURL       = "PUSH_HTTP_URL"
+	envPushAddr      = "PUSH_GRPC_ADDR"
+	pushAddr         = "127.0.0.1:9095"
 	envPushTimeout   = "PUSH_REQUEST_TIMEOUT"
 )
 
@@ -40,7 +41,7 @@ func validEnv() map[string]string {
 		envWorkers:                   "4",
 		envQueueSize:                 "100",
 		envBatchSize:                 "100",
-		envPushURL:                   "http://localhost:8090/",
+		envPushAddr:                  pushAddr,
 		envPushTimeout:               "1s",
 	}
 }
@@ -68,8 +69,8 @@ func TestLoadReadsServiceSettings(t *testing.T) {
 	if cfg.PositionWorkers != 4 || cfg.PositionQueueSize != 100 || cfg.PositionScanBatchSize != 100 {
 		t.Fatalf("pool: got %d workers and queue %d", cfg.PositionWorkers, cfg.PositionQueueSize)
 	}
-	if cfg.PushHTTPURL != "http://localhost:8090" || cfg.PushRequestTimeout != time.Second {
-		t.Fatalf("push: got %q and %s", cfg.PushHTTPURL, cfg.PushRequestTimeout)
+	if cfg.PushGRPCAddr != pushAddr || cfg.PushRequestTimeout != time.Second {
+		t.Fatalf("push: got %q and %s", cfg.PushGRPCAddr, cfg.PushRequestTimeout)
 	}
 }
 
@@ -89,9 +90,11 @@ func TestLoadRejectsInvalidServiceSettings(t *testing.T) {
 		{name: "fractional workers", env: envWorkers, value: "1.5", want: "POSITION_WORKERS"},
 		{name: "negative queue", env: envQueueSize, value: "-1", want: "POSITION_QUEUE_SIZE must be positive"},
 		{name: "zero batch", env: envBatchSize, value: "0", want: "POSITION_SCAN_BATCH_SIZE must be positive"},
-		{name: "missing push url", env: envPushURL, value: "", want: "PUSH_HTTP_URL is required"},
-		{name: "push url without scheme", env: envPushURL, value: "localhost:8090", want: "PUSH_HTTP_URL must be an absolute http or https URL"},
-		{name: "push url without host", env: envPushURL, value: "http://", want: "PUSH_HTTP_URL must be an absolute http or https URL"},
+		{name: "missing push address", env: envPushAddr, value: "", want: "PUSH_GRPC_ADDR is required"},
+		{name: "push address with scheme", env: envPushAddr, value: "http://localhost:9095", want: envPushAddr},
+		{name: "push address without host", env: envPushAddr, value: ":9095", want: envPushAddr},
+		{name: "push address without port", env: envPushAddr, value: "localhost", want: envPushAddr},
+		{name: "push address with invalid port", env: envPushAddr, value: "localhost:65536", want: envPushAddr},
 		{name: "negative push timeout", env: envPushTimeout, value: "-1s", want: "PUSH_REQUEST_TIMEOUT must be positive"},
 	}
 	for _, tt := range tests {

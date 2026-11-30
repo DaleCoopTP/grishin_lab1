@@ -1,8 +1,7 @@
 # Архитектура Trip Service
 
-Документ описывает реализацию сервиса после ЛР3. Полные требования находятся в
-[условии ЛР2](course/homework/tasks/02-architecture-and-observability/README.md) и
-[условии ЛР3](course/homework/tasks/03-positions-and-worker-pool/README.md).
+Документ описывает сервис с HTTP и gRPC. Требования к транспортам и гейтвею
+Push Service находятся в [условии ЛР4](course/homework/tasks/04-grpc-and-events/README.md).
 Запуск, конфигурация и команды описаны в [README сервиса](../README.md).
 
 ## Назначение и границы
@@ -12,10 +11,9 @@
 отдельных сущностей пользователей и водителей в БД нет. Стоимость также приходит
 от клиента, в целых рублях.
 
-Реализованы пять бизнес-ручек (три для поездки, сохранение координаты и маршрут),
-`/health` и `/ready`, история статусов, идемпотентное создание и фоновый опрос
-поездок без свежих координат через Push Service по HTTP. gRPC и Kafka пока не
-реализованы, хотя их контракты есть в материалах курса.
+Пять операций с поездками и координатами доступны по HTTP и gRPC. Сервис ведёт
+историю статусов, поддерживает идемпотентное создание по HTTP и запрашивает
+координаты для устаревших поездок через gRPC-гейтвей Push Service.
 
 ## Компоненты и зависимости
 
@@ -27,10 +25,11 @@ cmd/trip-service/main.go
   │     ├── postgres.Open → pgxpool
   │     ├── transaction.NewTxManager
   │     ├── triprepository.NewRepository
-  │     ├── push.New (otelhttp-транспорт) + positions.New (сканер, очередь, воркеры)
+  │     ├── push.New (одно gRPC-соединение) + positions.New (сканер, очередь, воркеры)
   │     ├── create.New / get.New / finish.New / positionsave.New / positionlist.New
-  │     └── HTTP-хендлеры + response.Writer → роутер → middleware → HTTP-сервер
-  └── запуск сервера и опроса, ожидание сигнала, остановка по шагам и container.Close
+  │     ├── HTTP-хендлеры + response.Writer → роутер → middleware → HTTP-сервер
+  │     └── gRPC-хендлеры → TripService → gRPC-сервер
+  └── запуск обоих серверов и опроса, ожидание сигнала, остановка и container.Close
 
 HTTP → сгенерированный роутер → http/trip/{create,get,finish}, http/position/{create,list}
   → usecase/trip/{create,get,finish}, usecase/position/{save,list}
@@ -60,7 +59,7 @@ worker/positions: тикер → Repository.ListStale (батчи) → прио�
 | [positionsave.Usecase](../internal/usecase/position/save/usecase.go) | Сохранение координаты и `last_position_at` в одной транзакции, снятие поездки с опроса после коммита |
 | [positionlist.Usecase](../internal/usecase/position/list/usecase.go) | Маршрут поездки, `404` для неизвестной поездки |
 | [worker/positions](../internal/worker/positions/service.go) | Сканер по тикеру, приоритетная очередь с дедупликацией, пул воркеров, остановка |
-| [gateway/push](../internal/gateway/push/client.go) | HTTP-клиент Push Service с таймаутами и различением ошибок транспорта и статуса |
+| [gateway/push](../internal/gateway/push/client.go) | gRPC-клиент Push Service с таймаутом вызова и метриками по кодам статуса |
 | [domain/trip](../internal/domain/trip/trip.go) | Поездка, координаты, точка маршрута ([position.go](../internal/domain/trip/position.go)) и доменные конструкторы |
 | [model](../internal/model/trip.go) | Входные данные создания; рядом лежит модель записи идемпотентности |
 | [domain/trip/errors](../internal/domain/trip/errors.go) | Ошибки предметной области |
@@ -89,9 +88,9 @@ Usecase не импортируют реализацию репозитория 
 `Executor(ctx) transaction.Executor`. Ему удовлетворяет `*transaction.Manager`.
 SQL-методы оставлены вместе в `repo.go`: при текущем объёме отдельные файлы на
 каждую операцию не нужны; преобразование строк вынесено в `convert.go`.
-Зависимости собираются вручную в `container.New(ctx, cfg)`. Конструктор не
-запускает HTTP-сервер и не ожидает сигналы. В `main` остаётся управление жизненным
-циклом. `Container` предоставляет собранный сервер, логгер и `Close(ctx)`.
+Зависимости собираются вручную в `container.New(ctx, cfg)`. `Container`
+предоставляет HTTP- и gRPC-серверы, логгер и `Close(ctx)`. Запуск, сигналы
+и остановка обрабатываются в `main`.
 
 ## HTTP-контракт и генерация
 
@@ -166,8 +165,8 @@ HTTP проверяет тип и размер тела, форму JSON, тип
   `positions.scan`, контекст с таймаутом `PUSH_REQUEST_TIMEOUT` и одна попытка.
   Паника клиента перехватывается и считается ошибкой.
 - **Гейтвей** реализует интерфейс `pusher`, объявленный в пакете воркера.
-  Транспорт обёрнут `otelhttp`, поэтому вызов Push Service — отдельный
-  клиентский спан, а `traceparent` уходит в заголовке.
+  Вызов `SendPush` создаёт клиентский спан. Его `traceparent` уходит в gRPC
+  metadata, а время вызова и итоговый код попадают в `rpc.client.duration`.
 
 `Container.StartBackground` запускает опрос с контекстом, отвязанным от отмены
 сигналом: сигнал не должен бросать очередь. `Container.StopBackground`
@@ -204,10 +203,11 @@ HTTP проверяет тип и размер тела, форму JSON, тип
 Конфигурация читается из env; `make run` загружает `.env.example`, затем `.env`.
 Сам бинарник env-файлы не читает. При недоступной БД стартовый Ping завершает
 запуск с ошибкой. Миграции запускаются отдельно. По SIGINT/SIGTERM сервис в
-пределах общего `SHUTDOWN_TIMEOUT` по шагам: дожидается HTTP-запросов,
+пределах общего `SHUTDOWN_TIMEOUT` дожидается HTTP- и gRPC-запросов,
 останавливает сканер, даёт воркерам разобрать очередь и вызывает
-`Container.Close`, который закрывает клиент Push Service, телеметрию и пул. Пул закрывается также при ошибке запуска HTTP и при ошибке
-graceful shutdown. Повторные или конкурентные вызовы `Close` не запускают
+`Container.Close`, который закрывает gRPC-соединение с Push Service,
+телеметрию и пул. Ошибка запуска любого сервера тоже запускает освобождение
+ресурсов. Повторные или конкурентные вызовы `Close` не запускают
 закрытие ресурсов повторно. Если контекст закрытия истёк, ожидание завершается
 с ошибкой, а уже начатое закрытие ресурсов продолжает выполняться.
 
