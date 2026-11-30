@@ -21,6 +21,16 @@ func Status(err error) error {
 	case errors.Is(err, trip.ErrDriverBusy):
 		return status.Error(codes.AlreadyExists, "driver already has an active trip")
 	default:
-		return status.Error(codes.Internal, "internal server error")
+		return internalError{cause: err}
 	}
 }
+
+type internalError struct {
+	cause error
+}
+
+func (e internalError) Error() string { return "internal server error" }
+
+func (e internalError) GRPCStatus() *status.Status { return status.New(codes.Internal, e.Error()) }
+
+func (e internalError) Unwrap() error { return e.cause }

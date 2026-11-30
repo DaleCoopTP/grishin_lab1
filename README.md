@@ -84,9 +84,13 @@ Service (`PUSH_HTTP_URL`). `make run` сначала загружает безо
 ```bash
 curl -i localhost:8080/health
 curl -i localhost:8080/ready
+grpcurl -plaintext localhost:9091 list
+grpcurl -plaintext -d '{"service":"tripgo.trip.v1.TripService"}' localhost:9091 grpc.health.v1.Health/Check
 ```
 
-Если `HTTP_ADDR` переопределён, берите адрес из `.env` или `.env.example`.
+Если `HTTP_ADDR` или `GRPC_ADDR` переопределены, берите адреса из `.env` или
+`.env.example`. Оба транспорта работают с одними usecase. gRPC включает
+reflection и health check, который переключается на `NOT_SERVING` при остановке.
 `/health` отвечает `200`, пока процесс работает, и в БД не ходит. `/ready`
 проверяет PostgreSQL и отвечает `503`, если соединиться не удалось.
 
@@ -103,6 +107,7 @@ curl -i localhost:8080/ready
 | `HTTP_READ_HEADER_TIMEOUT` | чтение заголовков | `5s` |
 | `HTTP_WRITE_TIMEOUT` | запись ответа | `15s` |
 | `HTTP_IDLE_TIMEOUT` | простой соединения | `60s` |
+| `GRPC_ADDR` | адрес gRPC-сервера | `:9091` |
 | `LOG_LEVEL` | уровень JSON-логов | `info` |
 | `SHUTDOWN_TIMEOUT` | общий бюджет остановки | `10s` |
 | `DATABASE_URL` | адрес и учётные данные PostgreSQL | из `.env` |

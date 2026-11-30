@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	envGRPCAddr      = "GRPC_ADDR"
 	envCheckInterval = "POSITION_CHECK_INTERVAL"
 	envStaleAfter    = "POSITION_STALE_AFTER"
 	envWorkers       = "POSITION_WORKERS"
@@ -25,6 +26,7 @@ func validEnv() map[string]string {
 		"HTTP_READ_HEADER_TIMEOUT":   "5s",
 		"HTTP_WRITE_TIMEOUT":         "15s",
 		"HTTP_IDLE_TIMEOUT":          "60s",
+		envGRPCAddr:                  "127.0.0.1:9091",
 		"LOG_LEVEL":                  "info",
 		"SHUTDOWN_TIMEOUT":           "10s",
 		"DATABASE_URL":               "postgres://localhost:5432/tripgo?sslmode=disable",
@@ -50,12 +52,15 @@ func setEnv(t *testing.T, env map[string]string) {
 	}
 }
 
-func TestLoadReadsPositionSettings(t *testing.T) {
+func TestLoadReadsServiceSettings(t *testing.T) {
 	setEnv(t, validEnv())
 
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.GRPCAddr != "127.0.0.1:9091" {
+		t.Fatalf("gRPC address: got %q", cfg.GRPCAddr)
 	}
 	if cfg.PositionCheckInterval != 30*time.Second || cfg.PositionStaleAfter != time.Minute {
 		t.Fatalf("intervals: got %s and %s", cfg.PositionCheckInterval, cfg.PositionStaleAfter)
@@ -68,13 +73,14 @@ func TestLoadReadsPositionSettings(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsInvalidPositionSettings(t *testing.T) {
+func TestLoadRejectsInvalidServiceSettings(t *testing.T) {
 	tests := []struct {
 		name  string
 		env   string
 		value string
 		want  string
 	}{
+		{name: "missing gRPC address", env: envGRPCAddr, value: "", want: "GRPC_ADDR is required"},
 		{name: "missing interval", env: envCheckInterval, value: "", want: "POSITION_CHECK_INTERVAL is required"},
 		{name: "zero interval", env: envCheckInterval, value: "0s", want: "POSITION_CHECK_INTERVAL must be positive"},
 		{name: "malformed stale period", env: envStaleAfter, value: "minute", want: "POSITION_STALE_AFTER"},

@@ -10,9 +10,13 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
+	"google.golang.org/grpc"
+	grpchealth "google.golang.org/grpc/health"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/config"
 	"github.com/DaleCoopTP/grishin_lab1/internal/gateway/push"
+	grpctransport "github.com/DaleCoopTP/grishin_lab1/internal/grpc"
+	grpctrip "github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip"
 	httptransport "github.com/DaleCoopTP/grishin_lab1/internal/http"
 	"github.com/DaleCoopTP/grishin_lab1/internal/http/health"
 	"github.com/DaleCoopTP/grishin_lab1/internal/http/middleware"
@@ -37,6 +41,8 @@ import (
 
 type Container struct {
 	Server         *http.Server
+	GRPCServer     *grpc.Server
+	GRPCHealth     *grpchealth.Server
 	Logger         *slog.Logger
 	positions      *positions.Service
 	closeResources func(context.Context)
@@ -137,9 +143,16 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		WriteTimeout:      cfg.HTTPWriteTimeout,
 		IdleTimeout:       cfg.HTTPIdleTimeout,
 	}
+	grpcService := grpctrip.New(createTrip, getTrip, finishTrip, savePosition, listPositions)
+	grpcServer, grpcHealth, err := grpctransport.NewServer(grpcService, logger, sdk.Traces.Tracer("trip-service/grpc"), meter)
+	if err != nil {
+		return nil, err
+	}
 
 	return &Container{
 		Server:         server,
+		GRPCServer:     grpcServer,
+		GRPCHealth:     grpcHealth,
 		Logger:         logger,
 		positions:      poller,
 		closeResources: closeResources,

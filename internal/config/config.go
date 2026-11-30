@@ -16,6 +16,7 @@ type Config struct {
 	HTTPReadHeaderTimeout   time.Duration
 	HTTPWriteTimeout        time.Duration
 	HTTPIdleTimeout         time.Duration
+	GRPCAddr                string
 	LogLevel                slog.Level
 	ShutdownTimeout         time.Duration
 	DatabaseURL             string
@@ -41,6 +42,7 @@ func Load() (Config, error) {
 		HTTPReadHeaderTimeout:   r.duration("HTTP_READ_HEADER_TIMEOUT"),
 		HTTPWriteTimeout:        r.duration("HTTP_WRITE_TIMEOUT"),
 		HTTPIdleTimeout:         r.duration("HTTP_IDLE_TIMEOUT"),
+		GRPCAddr:                r.required("GRPC_ADDR"),
 		LogLevel:                r.logLevel("LOG_LEVEL"),
 		ShutdownTimeout:         r.duration("SHUTDOWN_TIMEOUT"),
 		DatabaseURL:             r.required("DATABASE_URL"),
