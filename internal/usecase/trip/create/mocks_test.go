@@ -44,6 +44,21 @@ func (m *MocktripRepository) EXPECT() *MocktripRepositoryMockRecorder {
 	return m.recorder
 }
 
+// CommandProcessed mocks base method.
+func (m *MocktripRepository) CommandProcessed(ctx context.Context, commandID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CommandProcessed", ctx, commandID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CommandProcessed indicates an expected call of CommandProcessed.
+func (mr *MocktripRepositoryMockRecorder) CommandProcessed(ctx, commandID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CommandProcessed", reflect.TypeOf((*MocktripRepository)(nil).CommandProcessed), ctx, commandID)
+}
+
 // DeleteIdempotency mocks base method.
 func (m *MocktripRepository) DeleteIdempotency(ctx context.Context, key uuid.UUID) error {
 	m.ctrl.T.Helper()
@@ -113,6 +128,34 @@ func (m *MocktripRepository) InsertIdempotency(ctx context.Context, key uuid.UUI
 func (mr *MocktripRepositoryMockRecorder) InsertIdempotency(ctx, key, hash, arg3, expiresAt any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertIdempotency", reflect.TypeOf((*MocktripRepository)(nil).InsertIdempotency), ctx, key, hash, arg3, expiresAt)
+}
+
+// InsertProcessedCommand mocks base method.
+func (m *MocktripRepository) InsertProcessedCommand(ctx context.Context, commandID, tripID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertProcessedCommand", ctx, commandID, tripID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// InsertProcessedCommand indicates an expected call of InsertProcessedCommand.
+func (mr *MocktripRepositoryMockRecorder) InsertProcessedCommand(ctx, commandID, tripID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertProcessedCommand", reflect.TypeOf((*MocktripRepository)(nil).InsertProcessedCommand), ctx, commandID, tripID)
+}
+
+// LockCommand mocks base method.
+func (m *MocktripRepository) LockCommand(ctx context.Context, commandID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockCommand", ctx, commandID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// LockCommand indicates an expected call of LockCommand.
+func (mr *MocktripRepositoryMockRecorder) LockCommand(ctx, commandID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockCommand", reflect.TypeOf((*MocktripRepository)(nil).LockCommand), ctx, commandID)
 }
 
 // LockIdempotencyKey mocks base method.

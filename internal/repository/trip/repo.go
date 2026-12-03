@@ -70,15 +70,15 @@ func (r *Repository) InsertHistory(ctx context.Context, tripID uuid.UUID, fromSt
 }
 
 func (r *Repository) LockIdempotencyKey(ctx context.Context, key uuid.UUID) error {
-	query, args, err := squirrel.Select().Column(squirrel.Expr("pg_advisory_xact_lock(hashtextextended(?::text, 0))", key.String())).
-		PlaceholderFormat(squirrel.Dollar).ToSql()
-	if err != nil {
-		return fmt.Errorf("build idempotency lock: %w", err)
-	}
+	return r.lockKey(ctx, "idempotency key", key.String())
+}
+
+func (r *Repository) lockKey(ctx context.Context, kind, key string) error {
+	const query = "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))"
 	queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
 	defer cancel()
-	if _, err := r.tx.Executor(queryCtx).Exec(queryCtx, query, args...); err != nil {
-		return fmt.Errorf("lock idempotency key (SQL %q): %w", query, err)
+	if _, err := r.tx.Executor(queryCtx).Exec(queryCtx, query, key); err != nil {
+		return fmt.Errorf("lock %s (SQL %q): %w", kind, query, err)
 	}
 	return nil
 }

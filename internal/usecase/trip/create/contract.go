@@ -19,6 +19,9 @@ type tripRepository interface {
 	GetIdempotency(ctx context.Context, key uuid.UUID) (model.IdempotencyRecord, error)
 	DeleteIdempotency(ctx context.Context, key uuid.UUID) error
 	InsertIdempotency(ctx context.Context, key uuid.UUID, hash [32]byte, trip tripdomain.Trip, expiresAt time.Time) error
+	LockCommand(ctx context.Context, commandID uuid.UUID) error
+	CommandProcessed(ctx context.Context, commandID uuid.UUID) (bool, error)
+	InsertProcessedCommand(ctx context.Context, commandID, tripID uuid.UUID) error
 }
 
 type txManager interface {
