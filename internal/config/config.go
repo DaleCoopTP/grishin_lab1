@@ -35,6 +35,11 @@ type Config struct {
 	BrokerBrokers           []string
 	BrokerRequestTimeout    time.Duration
 	TripEventsTopic         string
+	TripCommandsTopic       string
+	TripCommandsDLQTopic    string
+	ConsumerGroup           string
+	ConsumerWorkers         int
+	ConsumerReconnectDelay  time.Duration
 }
 
 func Load() (Config, error) {
@@ -64,12 +69,20 @@ func Load() (Config, error) {
 		BrokerBrokers:           r.brokerAddresses("BROKER_BROKERS"),
 		BrokerRequestTimeout:    r.duration("BROKER_REQUEST_TIMEOUT"),
 		TripEventsTopic:         r.required("TRIP_EVENTS_TOPIC"),
+		TripCommandsTopic:       r.required("TRIP_COMMANDS_TOPIC"),
+		TripCommandsDLQTopic:    r.required("TRIP_COMMANDS_DLQ_TOPIC"),
+		ConsumerGroup:           r.required("CONSUMER_GROUP"),
+		ConsumerWorkers:         r.positiveInt("CONSUMER_WORKERS"),
+		ConsumerReconnectDelay:  r.duration("CONSUMER_RECONNECT_DELAY"),
 	}
 	if r.err != nil {
 		return Config{}, r.err
 	}
 	if cfg.DatabaseMinConns > cfg.DatabaseMaxConns {
 		return Config{}, fmt.Errorf("DATABASE_MIN_CONNS must not exceed DATABASE_MAX_CONNS")
+	}
+	if cfg.TripCommandsTopic == cfg.TripCommandsDLQTopic {
+		return Config{}, fmt.Errorf("TRIP_COMMANDS_TOPIC and TRIP_COMMANDS_DLQ_TOPIC must be different")
 	}
 	return cfg, nil
 }

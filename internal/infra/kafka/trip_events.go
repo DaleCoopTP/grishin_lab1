@@ -60,16 +60,7 @@ func (p *TripEvents) publish(ctx context.Context, record *kgo.Record) error {
 	// the caller disconnects.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
 	defer cancel()
-	confirmed := make(chan error, 1)
-	p.producer.TryProduce(ctx, record, func(_ *kgo.Record, err error) {
-		confirmed <- err
-	})
-	select {
-	case err := <-confirmed:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return Publish(ctx, p.producer, record)
 }
 
 type tripCompletedEvent struct {

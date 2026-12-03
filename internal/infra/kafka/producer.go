@@ -1,6 +1,7 @@
 package kafka
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -18,4 +19,20 @@ func NewProducer(brokers []string, timeout time.Duration) (*kgo.Client, error) {
 		return nil, fmt.Errorf("create Kafka producer: %w", err)
 	}
 	return client, nil
+}
+
+func Publish(ctx context.Context, producer recordProducer, record *kgo.Record) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	confirmed := make(chan error, 1)
+	producer.TryProduce(ctx, record, func(_ *kgo.Record, err error) {
+		confirmed <- err
+	})
+	select {
+	case err := <-confirmed:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

@@ -124,8 +124,13 @@ reflection и health check, который переключается на `NOT_
 | `PUSH_GRPC_ADDR` | gRPC-адрес Push Service в формате `host:port` | `localhost:9095` |
 | `PUSH_REQUEST_TIMEOUT` | таймаут одного запроса в Push Service | `1s` |
 | `BROKER_BROKERS` | адреса Kafka в формате `host:port` через запятую | `localhost:19092` |
-| `BROKER_REQUEST_TIMEOUT` | время ожидания подтверждения от Kafka | `3s` |
+| `BROKER_REQUEST_TIMEOUT` | таймаут публикации, коммита оффсетов и замера лага | `3s` |
 | `TRIP_EVENTS_TOPIC` | топик событий поездок | `trip.events.v1` |
+| `TRIP_COMMANDS_TOPIC` | входящий топик команд | `trip.commands.v1` |
+| `TRIP_COMMANDS_DLQ_TOPIC` | топик необработанных команд | `trip.commands.v1.dlq` |
+| `CONSUMER_GROUP` | группа consumer | `trip-service` |
+| `CONSUMER_WORKERS` | максимальное число записей за poll и параллельных обработчиков партиций | `3` |
+| `CONSUMER_RECONNECT_DELAY` | пауза перед новой сессией consumer | `1s` |
 | `OTEL_SERVICE_NAME` | имя сервиса в телеметрии | `trip-service` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | адрес коллектора | из `.env` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | протокол экспорта | `http/protobuf` или `grpc` |
@@ -168,6 +173,8 @@ make test-integration TEST_FLAGS=-count=2
 `-race -tags=integration`. Они сами создают и удаляют свои данные, в том числе
 временные триггеры для проверки отката. Проверка плана запроса опроса вставляет
 20 000 поездок внутри транзакции и потом откатывает её.
+Тест consumer поднимает Redpanda через Testcontainers, для него нужен доступ
+к Docker.
 
 Для ручной проверки отправьте `POST /api/v1/trips` с телом из
 [условия ЛР1](docs/course/homework/tasks/01-http-and-postgres/README.md), затем
@@ -465,6 +472,29 @@ Unit-тесты `internal/worker/positions` проходят по всем сц�
 Чтобы проверить публикацию, завершите поездку и откройте `trip.events.v1`
 в Redpanda Console. Ссылку или команду `rpk` для окружения показывает
 `tripgoctl connect`.
+
+## Команды Kafka и DLQ
+
+Отправьте JSON по [контракту команд](contracts/events/README.md) в
+`trip.commands.v1` через Redpanda Console. Ключ — `driver_id` в каноническом
+виде UUID, заголовок — `content-type: application/json`. В одной партиции
+команды обрабатываются последовательно, разные партиции могут идти параллельно.
+Поездка и `command_id` сохраняются в одной транзакции. Повтор того же
+`command_id` считается дублем.
+
+Consumer вручную коммитит последний обработанный оффсет каждой партиции после
+создания поездки, распознавания дубля или подтверждения записи в DLQ. В
+`trip.commands.v1.dlq` сохраняются исходные ключ, тело и заголовки. Добавляются
+`dlq.reason`, `dlq.error`, `dlq.original_topic`, `dlq.original_partition`,
+`dlq.original_offset` и `dlq.occurred_at`. Причины включают
+`invalid_json`, `invalid_command`, `driver_busy` и `processing_error`.
+
+При ошибке DLQ или коммита consumer открывает новую сессию и читает с
+подтверждённых оффсетов. Поэтому DLQ может получить дубль, если запись
+подтвердилась, а коммит оффсета потерялся. При остановке consumer прекращает poll
+и завершает уже начатые команды в пределах `SHUTDOWN_TIMEOUT`.
+`tripgo.commands.consumed` различает `ok`, `duplicate` и `dlq`, а
+`tripgo.consumer.lag` показывает отставание группы по топику команд.
 
 ## Запуск в Docker
 

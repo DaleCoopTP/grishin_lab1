@@ -2,15 +2,19 @@ package container
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
 
+	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
 	grpchealth "google.golang.org/grpc/health"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/config"
+	"github.com/DaleCoopTP/grishin_lab1/internal/consumer/tripcommands"
 	tripdomain "github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 	"github.com/DaleCoopTP/grishin_lab1/internal/gateway/push"
 	grpctransport "github.com/DaleCoopTP/grishin_lab1/internal/grpc"
@@ -44,6 +48,8 @@ type Container struct {
 	GRPCHealth     *grpchealth.Server
 	Logger         *slog.Logger
 	positions      *positions.Service
+	commands       *kafka.Consumer
+	stopCommands   func(context.Context) error
 	closeResources func(context.Context)
 	closeOnce      sync.Once
 	closed         chan struct{}
@@ -58,7 +64,13 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	sdk := telemetry.NewSDK(ctx, logger)
 	var closePool, closeBroker func()
 	var closePush func() error
+	var lag metric.Registration
 	closeResources := func(ctx context.Context) {
+		if lag != nil {
+			if err := lag.Unregister(); err != nil {
+				logger.WarnContext(ctx, "consumer lag observer close failed", "error", err)
+			}
+		}
 		if closeBroker != nil {
 			closeBroker()
 		}
@@ -131,6 +143,20 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		return nil, err
 	}
 	createTrip := create.New(repository, txManager, events)
+	commandHandler, err := tripcommands.New(createTrip, func(ctx context.Context, record *kgo.Record) error {
+		return kafka.Publish(ctx, broker, record)
+	}, cfg.TripCommandsDLQTopic, cfg.BrokerRequestTimeout, logger, meter)
+	if err != nil {
+		return nil, err
+	}
+	commands := kafka.NewConsumer(kafka.ConsumerConfig{
+		Brokers: cfg.BrokerBrokers, Topic: cfg.TripCommandsTopic, Group: cfg.ConsumerGroup,
+		Workers: cfg.ConsumerWorkers, RequestTimeout: cfg.BrokerRequestTimeout, ReconnectDelay: cfg.ConsumerReconnectDelay,
+	}, commandHandler.Handle, logger)
+	lag, err = kafka.ObserveConsumerLag(meter, broker, cfg.ConsumerGroup, cfg.TripCommandsTopic, cfg.BrokerRequestTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("register consumer lag: %w", err)
+	}
 	getTrip := get.New(repository)
 	finishTrip := finish.New(repository, txManager, tripCompletion(func(ctx context.Context, value tripdomain.Trip) {
 		events.Completed(ctx, value.ID)
@@ -172,22 +198,33 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		GRPCHealth:     grpcHealth,
 		Logger:         logger,
 		positions:      poller,
+		commands:       commands,
 		closeResources: closeResources,
 		closed:         make(chan struct{}),
 	}, nil
 }
 
 func (c *Container) StartBackground(ctx context.Context) {
+	ctx = context.WithoutCancel(ctx)
 	if c.positions != nil {
-		c.positions.Start(context.WithoutCancel(ctx))
+		c.positions.Start(ctx)
+	}
+	if c.commands != nil && c.stopCommands == nil {
+		c.stopCommands = c.commands.Start(ctx)
 	}
 }
 
 func (c *Container) StopBackground(ctx context.Context) error {
-	if c.positions == nil {
-		return nil
+	var workers sync.WaitGroup
+	var positionsErr, commandsErr error
+	if c.positions != nil {
+		workers.Go(func() { positionsErr = c.positions.Stop(ctx) })
 	}
-	return c.positions.Stop(ctx)
+	if c.stopCommands != nil {
+		workers.Go(func() { commandsErr = c.stopCommands(ctx) })
+	}
+	workers.Wait()
+	return errors.Join(positionsErr, commandsErr)
 }
 
 func (c *Container) Close(ctx context.Context) error {

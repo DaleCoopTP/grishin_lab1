@@ -10,19 +10,26 @@ import (
 )
 
 const (
-	envGRPCAddr      = "GRPC_ADDR"
-	envCheckInterval = "POSITION_CHECK_INTERVAL"
-	envStaleAfter    = "POSITION_STALE_AFTER"
-	envWorkers       = "POSITION_WORKERS"
-	envQueueSize     = "POSITION_QUEUE_SIZE"
-	envBatchSize     = "POSITION_SCAN_BATCH_SIZE"
-	envPushAddr      = "PUSH_GRPC_ADDR"
-	pushAddr         = "127.0.0.1:9095"
-	envPushTimeout   = "PUSH_REQUEST_TIMEOUT"
-	envBrokerBrokers = "BROKER_BROKERS"
-	envBrokerTimeout = "BROKER_REQUEST_TIMEOUT"
-	envEventsTopic   = "TRIP_EVENTS_TOPIC"
-	eventsTopic      = "trip.events.v1"
+	envGRPCAddr        = "GRPC_ADDR"
+	envCheckInterval   = "POSITION_CHECK_INTERVAL"
+	envStaleAfter      = "POSITION_STALE_AFTER"
+	envWorkers         = "POSITION_WORKERS"
+	envQueueSize       = "POSITION_QUEUE_SIZE"
+	envBatchSize       = "POSITION_SCAN_BATCH_SIZE"
+	envPushAddr        = "PUSH_GRPC_ADDR"
+	pushAddr           = "127.0.0.1:9095"
+	envPushTimeout     = "PUSH_REQUEST_TIMEOUT"
+	envBrokerBrokers   = "BROKER_BROKERS"
+	envBrokerTimeout   = "BROKER_REQUEST_TIMEOUT"
+	envEventsTopic     = "TRIP_EVENTS_TOPIC"
+	eventsTopic        = "trip.events.v1"
+	envCommandsTopic   = "TRIP_COMMANDS_TOPIC"
+	commandTopic       = "trip.commands.v1"
+	envDLQTopic        = "TRIP_COMMANDS_DLQ_TOPIC"
+	dlqTopic           = "trip.commands.v1.dlq"
+	envConsumerGroup   = "CONSUMER_GROUP"
+	envConsumerWorkers = "CONSUMER_WORKERS"
+	envReconnectDelay  = "CONSUMER_RECONNECT_DELAY"
 )
 
 func validEnv() map[string]string {
@@ -51,6 +58,11 @@ func validEnv() map[string]string {
 		envBrokerBrokers:             "localhost:19092, [::1]:29092",
 		envBrokerTimeout:             "3s",
 		envEventsTopic:               eventsTopic,
+		envCommandsTopic:             commandTopic,
+		envDLQTopic:                  dlqTopic,
+		envConsumerGroup:             "trip-service",
+		envConsumerWorkers:           "3",
+		envReconnectDelay:            "1s",
 	}
 }
 
@@ -84,6 +96,10 @@ func TestLoadReadsServiceSettings(t *testing.T) {
 		cfg.BrokerRequestTimeout != 3*time.Second || cfg.TripEventsTopic != eventsTopic {
 		t.Fatalf("broker: got %v, %s and %q", cfg.BrokerBrokers, cfg.BrokerRequestTimeout, cfg.TripEventsTopic)
 	}
+	if cfg.TripCommandsTopic != commandTopic || cfg.TripCommandsDLQTopic != dlqTopic ||
+		cfg.ConsumerGroup != "trip-service" || cfg.ConsumerWorkers != 3 || cfg.ConsumerReconnectDelay != time.Second {
+		t.Fatalf("unexpected Kafka consumer settings: %+v", cfg)
+	}
 }
 
 func TestLoadRejectsInvalidServiceSettings(t *testing.T) {
@@ -113,6 +129,11 @@ func TestLoadRejectsInvalidServiceSettings(t *testing.T) {
 		{name: "empty broker", env: envBrokerBrokers, value: "localhost:19092,", want: envBrokerBrokers},
 		{name: "zero broker timeout", env: envBrokerTimeout, value: "0s", want: "BROKER_REQUEST_TIMEOUT must be positive"},
 		{name: "missing events topic", env: envEventsTopic, value: "", want: "TRIP_EVENTS_TOPIC is required"},
+		{name: "missing commands topic", env: envCommandsTopic, value: "", want: envCommandsTopic},
+		{name: "DLQ loop", env: envDLQTopic, value: commandTopic, want: "must be different"},
+		{name: "missing group", env: envConsumerGroup, value: "", want: envConsumerGroup},
+		{name: "zero consumer workers", env: envConsumerWorkers, value: "0", want: envConsumerWorkers},
+		{name: "zero reconnect delay", env: envReconnectDelay, value: "0s", want: envReconnectDelay},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
