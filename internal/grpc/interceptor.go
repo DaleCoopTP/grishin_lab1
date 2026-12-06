@@ -11,9 +11,11 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	otelcodes "go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -50,6 +52,7 @@ func (s tracedStream) Context() context.Context { return s.ctx }
 
 func (i serverInterceptor) invoke(ctx context.Context, fullMethod string, handler func(context.Context) (any, error)) (response any, err error) {
 	start := time.Now()
+	ctx = extractTrace(ctx)
 	method := strings.TrimPrefix(fullMethod, "/")
 	methodAttr := attribute.String(methodKey, method)
 	ctx, span := i.tracer.Start(ctx, method, trace.WithSpanKind(trace.SpanKindServer),
@@ -79,6 +82,18 @@ func (i serverInterceptor) invoke(ctx context.Context, fullMethod string, handle
 		i.log(ctx, level, method, code, elapsed, err, stack)
 	}()
 	return handler(ctx)
+}
+
+func extractTrace(ctx context.Context) context.Context {
+	headers, _ := metadata.FromIncomingContext(ctx)
+	parent := headers.Get("traceparent")
+	if len(parent) != 1 {
+		return ctx
+	}
+	return propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{
+		"traceparent": parent[0],
+		"tracestate":  strings.Join(headers.Get("tracestate"), ","),
+	})
 }
 
 func serverFailure(code codes.Code) bool {

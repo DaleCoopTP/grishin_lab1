@@ -12,6 +12,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 )
@@ -23,11 +24,12 @@ type TripEvents struct {
 	topic    string
 	timeout  time.Duration
 	logger   *slog.Logger
+	tracer   trace.Tracer
 	count    metric.Int64Counter
 	duration metric.Float64Histogram
 }
 
-func NewTripEvents(producer recordProducer, topic string, timeout time.Duration, logger *slog.Logger, meter metric.Meter) (*TripEvents, error) {
+func NewTripEvents(producer recordProducer, topic string, timeout time.Duration, logger *slog.Logger, meter metric.Meter, tracer trace.Tracer) (*TripEvents, error) {
 	count, err := meter.Int64Counter("tripgo.events.published", metric.WithUnit("{event}"))
 	if err != nil {
 		return nil, fmt.Errorf("create published events counter: %w", err)
@@ -36,7 +38,7 @@ func NewTripEvents(producer recordProducer, topic string, timeout time.Duration,
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka publish duration histogram: %w", err)
 	}
-	return &TripEvents{producer: producer, topic: topic, timeout: timeout, logger: logger, count: count, duration: duration}, nil
+	return &TripEvents{producer: producer, topic: topic, timeout: timeout, logger: logger, tracer: tracer, count: count, duration: duration}, nil
 }
 
 func (p *TripEvents) Completed(ctx context.Context, value trip.Trip) {
@@ -60,7 +62,7 @@ func (p *TripEvents) publish(ctx context.Context, record *kgo.Record) error {
 	// the caller disconnects.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
 	defer cancel()
-	return Publish(ctx, p.producer, record)
+	return PublishTraced(ctx, p.producer, record, p.tracer)
 }
 
 type tripCompletedEvent struct {

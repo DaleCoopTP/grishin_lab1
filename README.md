@@ -121,6 +121,8 @@ reflection и health check, который переключается на `NOT_
 | `POSITION_WORKERS` | число воркеров опроса | `4` |
 | `POSITION_QUEUE_SIZE` | ёмкость очереди опроса | `100` |
 | `POSITION_SCAN_BATCH_SIZE` | сколько поездок сканер читает одним запросом | `100` |
+| `WATCH_POSITIONS_BUFFER` | ёмкость очереди координат на подписчика | `32` |
+| `WATCH_POSITIONS_DRAIN_TIMEOUT` | время отправки оставшихся координат после завершения поездки | `1s` |
 | `PUSH_GRPC_ADDR` | gRPC-адрес Push Service в формате `host:port` | `localhost:9095` |
 | `PUSH_REQUEST_TIMEOUT` | таймаут одного запроса в Push Service | `1s` |
 | `BROKER_BROKERS` | адреса Kafka в формате `host:port` через запятую | `localhost:19092` |
@@ -366,7 +368,8 @@ Execution Time: 0.090 ms
 Порядок остановки задан в `cmd/trip-service/main.go`, и всё укладывается в общий
 `SHUTDOWN_TIMEOUT`:
 
-1. HTTP- и gRPC-серверы перестают принимать запросы и ждут текущие;
+1. подписки на координаты закрываются, затем HTTP- и gRPC-серверы перестают
+   принимать запросы и ждут текущие;
 2. сканер останавливается, и новые задачи больше не появляются;
 3. воркеры дорабатывают то, что уже стоит в очереди. Если бюджет кончился,
    текущие запросы отменяются, а лог и ошибка остановки показывают, сколько
@@ -495,6 +498,31 @@ Consumer вручную коммитит последний обработанн
 и завершает уже начатые команды в пределах `SHUTDOWN_TIMEOUT`.
 `tripgo.commands.consumed` различает `ok`, `duplicate` и `dlq`, а
 `tripgo.consumer.lag` показывает отставание группы по топику команд.
+
+### Трассировка gRPC и Kafka
+
+Сервис продолжает W3C TraceContext из gRPC metadata и Kafka-заголовков.
+Спан `publish` указывает топик в `messaging.destination.name` и передаёт
+`traceparent` и, при наличии, `tracestate`. Спан `consume` использует этот
+контекст, поэтому запросы PostgreSQL видны в той же трассе.
+
+Для ручной проверки возьмите `traceparent` из записи `trip.completed`, отправьте
+тестовую команду с этим заголовком и найдите её trace ID в Jaeger. В трассе
+появятся `publish`, `consume` и запросы создания поездки в PostgreSQL.
+
+### Подписка на координаты по gRPC
+
+`WatchTripPositions` отправляет новые точки активной поездки после сохранения
+через HTTP или gRPC. У каждой подписки свой буфер на 32 точки по умолчанию.
+При переполнении буфера подписка завершается с `RESOURCE_EXHAUSTED`. После
+завершения поездки сервер отправляет накопленные точки в пределах
+`WATCH_POSITIONS_DRAIN_TIMEOUT` (по умолчанию 1 с) и закрывает поток. Отмена
+запроса и остановка сервиса также завершают подписку.
+
+```bash
+grpcurl -plaintext -d '{"trip_id":"<UUID поездки>"}' localhost:9091 \
+  tripgo.trip.v1.TripService/WatchTripPositions
+```
 
 ## Запуск в Docker
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -268,6 +269,11 @@ type tripUsecases struct {
 
 func testUsecases(t *testing.T) (tripUsecases, *pgxpool.Pool) {
 	t.Helper()
+	return testTracedUsecases(t, nil)
+}
+
+func testTracedUsecases(t *testing.T, tracer pgx.QueryTracer) (tripUsecases, *pgxpool.Pool) {
+	t.Helper()
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
 	if databaseURL == "" {
 		t.Fatal("TEST_DATABASE_URL is not set")
@@ -279,6 +285,7 @@ func testUsecases(t *testing.T) (tripUsecases, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	poolConfig.MaxConns = 20
+	poolConfig.ConnConfig.Tracer = tracer
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		t.Fatal(err)

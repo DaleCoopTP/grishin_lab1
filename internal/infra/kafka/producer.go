@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func NewProducer(brokers []string, timeout time.Duration) (*kgo.Client, error) {
@@ -21,9 +24,28 @@ func NewProducer(brokers []string, timeout time.Duration) (*kgo.Client, error) {
 	return client, nil
 }
 
+func PublishTraced(ctx context.Context, producer recordProducer, record *kgo.Record, tracer trace.Tracer) (err error) {
+	if cause := ctx.Err(); cause != nil {
+		return cause
+	}
+	ctx, span := tracer.Start(ctx, "publish", trace.WithSpanKind(trace.SpanKindProducer), destination(record.Topic))
+	defer func() {
+		if err != nil {
+			span.SetStatus(codes.Error, "Kafka publication failed")
+		}
+		span.End()
+	}()
+	headers := recordHeaders{record}
+	if span.SpanContext().IsValid() {
+		headers.delete("tracestate")
+	}
+	propagation.TraceContext{}.Inject(ctx, headers)
+	return Publish(ctx, producer, record)
+}
+
 func Publish(ctx context.Context, producer recordProducer, record *kgo.Record) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if cause := ctx.Err(); cause != nil {
+		return cause
 	}
 	confirmed := make(chan error, 1)
 	producer.TryProduce(ctx, record, func(_ *kgo.Record, err error) {

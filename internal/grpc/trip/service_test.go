@@ -21,7 +21,9 @@ import (
 	domain "github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 	"github.com/DaleCoopTP/grishin_lab1/internal/generated/trip/v1"
 	"github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip"
+	"github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip/watchpositions"
 	"github.com/DaleCoopTP/grishin_lab1/internal/model"
+	"github.com/DaleCoopTP/grishin_lab1/internal/positionstream"
 )
 
 type usecaseMocks struct {
@@ -41,7 +43,8 @@ func newTestClient(t *testing.T) (tripv1.TripServiceClient, usecaseMocks) {
 	}
 	listener := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
-	tripv1.RegisterTripServiceServer(server, trip.New(mocks.creator, mocks.reader, mocks.finisher, mocks.positions, mocks.route))
+	watcher := watchpositions.New(positionstream.New(32), time.Second, mocks.reader.Get)
+	tripv1.RegisterTripServiceServer(server, trip.New(mocks.creator, mocks.reader, mocks.finisher, mocks.positions, mocks.route, watcher))
 	serveDone := make(chan error, 1)
 	go func() {
 		serveDone <- server.Serve(listener)

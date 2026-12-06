@@ -40,6 +40,9 @@ type Config struct {
 	ConsumerGroup           string
 	ConsumerWorkers         int
 	ConsumerReconnectDelay  time.Duration
+
+	WatchPositionsBuffer       int
+	WatchPositionsDrainTimeout time.Duration
 }
 
 func Load() (Config, error) {
@@ -74,6 +77,15 @@ func Load() (Config, error) {
 		ConsumerGroup:           r.required("CONSUMER_GROUP"),
 		ConsumerWorkers:         r.positiveInt("CONSUMER_WORKERS"),
 		ConsumerReconnectDelay:  r.duration("CONSUMER_RECONNECT_DELAY"),
+
+		WatchPositionsBuffer:       32,
+		WatchPositionsDrainTimeout: time.Second,
+	}
+	if _, ok := os.LookupEnv("WATCH_POSITIONS_BUFFER"); ok {
+		cfg.WatchPositionsBuffer = r.positiveInt("WATCH_POSITIONS_BUFFER")
+	}
+	if _, ok := os.LookupEnv("WATCH_POSITIONS_DRAIN_TIMEOUT"); ok {
+		cfg.WatchPositionsDrainTimeout = r.duration("WATCH_POSITIONS_DRAIN_TIMEOUT")
 	}
 	if r.err != nil {
 		return Config{}, r.err

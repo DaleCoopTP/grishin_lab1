@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func TestProcessBatchKeepsPartitionPrefixes(t *testing.T) {
@@ -14,7 +15,7 @@ func TestProcessBatchKeepsPartitionPrefixes(t *testing.T) {
 	defer cancel()
 	publishErr := errors.New("DLQ unavailable")
 	otherPartition := make(chan struct{})
-	consumer := &Consumer{handle: func(ctx context.Context, record *kgo.Record) error {
+	consumer := &Consumer{tracer: noop.NewTracerProvider().Tracer("test"), handle: func(ctx context.Context, record *kgo.Record) error {
 		switch {
 		case record.Partition == 1:
 			close(otherPartition)
@@ -49,7 +50,7 @@ func TestProcessPartitionDrainsCurrentRecordUponStop(t *testing.T) {
 	workCtx := t.Context()
 	pollCtx, stop := context.WithCancel(workCtx)
 	defer stop()
-	consumer := &Consumer{handle: func(ctx context.Context, record *kgo.Record) error {
+	consumer := &Consumer{tracer: noop.NewTracerProvider().Tracer("test"), handle: func(ctx context.Context, record *kgo.Record) error {
 		stop()
 		if ctx.Err() != nil || record.Offset != 1 {
 			t.Errorf("unexpected work after stopping poll: offset %d, context %v", record.Offset, ctx.Err())

@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +31,8 @@ const (
 	envConsumerGroup   = "CONSUMER_GROUP"
 	envConsumerWorkers = "CONSUMER_WORKERS"
 	envReconnectDelay  = "CONSUMER_RECONNECT_DELAY"
+	envWatchBuffer     = "WATCH_POSITIONS_BUFFER"
+	envWatchDrain      = "WATCH_POSITIONS_DRAIN_TIMEOUT"
 )
 
 func validEnv() map[string]string {
@@ -63,6 +66,8 @@ func validEnv() map[string]string {
 		envConsumerGroup:             "trip-service",
 		envConsumerWorkers:           "3",
 		envReconnectDelay:            "1s",
+		envWatchBuffer:               "64",
+		envWatchDrain:                "2s",
 	}
 }
 
@@ -100,6 +105,25 @@ func TestLoadReadsServiceSettings(t *testing.T) {
 		cfg.ConsumerGroup != "trip-service" || cfg.ConsumerWorkers != 3 || cfg.ConsumerReconnectDelay != time.Second {
 		t.Fatalf("unexpected Kafka consumer settings: %+v", cfg)
 	}
+	if cfg.WatchPositionsBuffer != 64 || cfg.WatchPositionsDrainTimeout != 2*time.Second {
+		t.Fatalf("unexpected position subscription settings: buffer %d, drain timeout %v", cfg.WatchPositionsBuffer, cfg.WatchPositionsDrainTimeout)
+	}
+}
+
+func TestLoadDefaultsPositionSubscriptionSettings(t *testing.T) {
+	setEnv(t, validEnv())
+	for _, name := range []string{envWatchBuffer, envWatchDrain} {
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WatchPositionsBuffer != 32 || cfg.WatchPositionsDrainTimeout != time.Second {
+		t.Fatalf("unexpected position subscription defaults: buffer %d, drain timeout %v", cfg.WatchPositionsBuffer, cfg.WatchPositionsDrainTimeout)
+	}
 }
 
 func TestLoadRejectsInvalidServiceSettings(t *testing.T) {
@@ -134,6 +158,8 @@ func TestLoadRejectsInvalidServiceSettings(t *testing.T) {
 		{name: "missing group", env: envConsumerGroup, value: "", want: envConsumerGroup},
 		{name: "zero consumer workers", env: envConsumerWorkers, value: "0", want: envConsumerWorkers},
 		{name: "zero reconnect delay", env: envReconnectDelay, value: "0s", want: envReconnectDelay},
+		{name: "zero position stream buffer", env: envWatchBuffer, value: "0", want: envWatchBuffer},
+		{name: "zero position stream drain timeout", env: envWatchDrain, value: "0s", want: envWatchDrain},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

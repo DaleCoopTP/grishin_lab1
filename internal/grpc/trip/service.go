@@ -3,12 +3,15 @@ package trip
 import (
 	"context"
 
+	"google.golang.org/grpc"
+
 	"github.com/DaleCoopTP/grishin_lab1/internal/generated/trip/v1"
 	"github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip/addposition"
 	"github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip/create"
 	"github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip/finish"
 	"github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip/get"
 	"github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip/listpositions"
+	"github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip/watchpositions"
 )
 
 type Service struct {
@@ -19,10 +22,11 @@ type Service struct {
 	finisher  tripFinisher
 	positions positionWriter
 	route     positionReader
+	watcher   *watchpositions.Handler
 }
 
-func New(creator tripCreator, reader tripReader, finisher tripFinisher, positions positionWriter, route positionReader) *Service {
-	return &Service{creator: creator, reader: reader, finisher: finisher, positions: positions, route: route}
+func New(creator tripCreator, reader tripReader, finisher tripFinisher, positions positionWriter, route positionReader, watcher *watchpositions.Handler) *Service {
+	return &Service{creator: creator, reader: reader, finisher: finisher, positions: positions, route: route, watcher: watcher}
 }
 
 func (s *Service) CreateTrip(ctx context.Context, req *tripv1.CreateTripRequest) (*tripv1.Trip, error) {
@@ -43,4 +47,8 @@ func (s *Service) AddPosition(ctx context.Context, req *tripv1.AddPositionReques
 
 func (s *Service) ListPositions(ctx context.Context, req *tripv1.ListPositionsRequest) (*tripv1.ListPositionsResponse, error) {
 	return listpositions.Handle(ctx, req, s.route.ListFiltered)
+}
+
+func (s *Service) WatchTripPositions(req *tripv1.WatchTripPositionsRequest, stream grpc.ServerStreamingServer[tripv1.Position]) error {
+	return s.watcher.Watch(req, stream)
 }

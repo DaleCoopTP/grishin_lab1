@@ -18,15 +18,28 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/redpanda"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/consumer/tripcommands"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/kafka"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres"
 )
 
 func TestKafkaCommands(t *testing.T) {
-	usecases, pool := testUsecases(t)
+	spans := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	tracer := tp.Tracer("test")
+	queryTracer, err := postgres.NewQueryTracer(tp, noop.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	usecases, pool := testTracedUsecases(t, queryTracer)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	broker, err := redpanda.Run(ctx, "docker.redpanda.com/redpandadata/redpanda:v25.3.11")
@@ -68,11 +81,20 @@ func TestKafkaCommands(t *testing.T) {
 	records := []*kgo.Record{
 		first,
 		&duplicate,
-		{Topic: commands, Key: []byte(firstDriver.String()), Value: broken},
+		{Topic: commands, Key: []byte(firstDriver.String()), Value: broken, Headers: []kgo.RecordHeader{
+			{Key: "traceparent", Value: []byte("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")},
+			{Key: "tracestate", Value: []byte("test=original")},
+		}},
 		commandRecord(commands, busyID, firstDriver),
 		commandRecord(commands, nextID, nextDriver),
 	}
-	if err := client.ProduceSync(ctx, records...).FirstErr(); err != nil {
+	publishCtx, parent := tracer.Start(ctx, "send test command")
+	err = kafka.PublishTraced(publishCtx, client, first, tracer)
+	parent.End()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.ProduceSync(ctx, records[1:]...).FirstErr(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -102,7 +124,7 @@ func TestKafkaCommands(t *testing.T) {
 	stop := kafka.NewConsumer(kafka.ConsumerConfig{
 		Brokers: []string{addr}, Group: group, Topic: commands,
 		Workers: 3, RequestTimeout: timeout, ReconnectDelay: 20 * time.Millisecond,
-	}, handler.Handle, logger).Start(ctx)
+	}, handler.Handle, logger, tracer).Start(ctx)
 	defer func() {
 		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -124,6 +146,40 @@ func TestKafkaCommands(t *testing.T) {
 	}
 	assertCommandDLQ(t, ctx, addr, dlq, records[2:4])
 	assertConsumerMetrics(t, ctx, reader)
+	assertKafkaTrace(t, spans.Ended(), parent.SpanContext())
+}
+
+func assertKafkaTrace(t *testing.T, spans []sdktrace.ReadOnlySpan, root trace.SpanContext) {
+	t.Helper()
+	var publish, consume sdktrace.ReadOnlySpan
+	for _, span := range spans {
+		if span.SpanContext().TraceID() != root.TraceID() {
+			continue
+		}
+		switch span.Name() {
+		case "publish":
+			publish = span
+		case "consume":
+			consume = span
+		}
+	}
+	if publish == nil || consume == nil || publish.SpanKind() != trace.SpanKindProducer || consume.SpanKind() != trace.SpanKindConsumer ||
+		publish.Parent().SpanID() != root.SpanID() ||
+		consume.Parent().SpanID() != publish.SpanContext().SpanID() || !consume.Parent().IsRemote() {
+		t.Fatalf("missing linked publish and consume spans for trace %s", root.TraceID())
+	}
+	for _, span := range spans {
+		parent := span.Parent()
+		if parent.TraceID() == root.TraceID() && parent.SpanID() == consume.SpanContext().SpanID() {
+			attrs := attribute.NewSet(span.Attributes()...)
+			collection, _ := attrs.Value("db.collection.name")
+			operation, _ := attrs.Value("db.operation.name")
+			if collection.AsString() == "trips" && operation.AsString() == "INSERT" {
+				return
+			}
+		}
+	}
+	t.Fatalf("missing database span under consume for trace %s", root.TraceID())
 }
 
 func commandRecord(topic string, id, driver uuid.UUID) *kgo.Record {
@@ -176,6 +232,11 @@ func assertCommandDLQ(t *testing.T, ctx context.Context, addr, topic string, ori
 		headers := make(map[string]string, len(record.Headers))
 		for _, header := range record.Headers {
 			headers[header.Key] = string(header.Value)
+		}
+		for _, header := range original.Headers {
+			if headers[header.Key] != string(header.Value) {
+				t.Fatalf("DLQ changed original header %q", header.Key)
+			}
 		}
 		if headers["dlq.reason"] != reasons[i] || headers["dlq.original_offset"] != fmt.Sprint(original.Offset) {
 			t.Fatalf("unexpected DLQ headers: %v", headers)

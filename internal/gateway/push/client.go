@@ -81,6 +81,7 @@ func withTraceMetadata(ctx context.Context) context.Context {
 	if headers == nil {
 		headers = make(metadata.MD)
 	}
+	headers.Delete("tracestate")
 	for key, value := range carrier {
 		headers.Set(key, value)
 	}

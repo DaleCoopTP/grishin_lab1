@@ -87,7 +87,7 @@ func shutdown(ctx context.Context, timeout time.Duration, app *container.Contain
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	app.Logger.Info("graceful shutdown started")
-	app.GRPCHealth.Shutdown()
+	app.BeginShutdown()
 
 	done := make(chan error, 1)
 	go func() {

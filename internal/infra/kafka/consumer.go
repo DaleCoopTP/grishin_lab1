@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type ConsumerConfig struct {
@@ -23,10 +26,11 @@ type Consumer struct {
 	cfg    ConsumerConfig
 	handle func(context.Context, *kgo.Record) error
 	logger *slog.Logger
+	tracer trace.Tracer
 }
 
-func NewConsumer(cfg ConsumerConfig, handle func(context.Context, *kgo.Record) error, logger *slog.Logger) *Consumer {
-	return &Consumer{cfg: cfg, handle: handle, logger: logger}
+func NewConsumer(cfg ConsumerConfig, handle func(context.Context, *kgo.Record) error, logger *slog.Logger, tracer trace.Tracer) *Consumer {
+	return &Consumer{cfg: cfg, handle: handle, logger: logger, tracer: tracer}
 }
 
 // Start returns a stop function that stops polling immediately and lets
@@ -150,11 +154,22 @@ func (c *Consumer) processPartition(pollCtx, workCtx context.Context, records []
 		if pollCtx.Err() != nil {
 			break
 		}
-		if err := c.handle(workCtx, record); err != nil {
+		if err := c.processRecord(workCtx, record); err != nil {
 			result.err = fmt.Errorf("handle partition %d offset %d: %w", record.Partition, record.Offset, err)
 			break
 		}
 		result.last = record
 	}
 	return result
+}
+
+func (c *Consumer) processRecord(ctx context.Context, record *kgo.Record) error {
+	ctx = propagation.TraceContext{}.Extract(ctx, recordHeaders{record})
+	ctx, span := c.tracer.Start(ctx, "consume", trace.WithSpanKind(trace.SpanKindConsumer), destination(record.Topic))
+	defer span.End()
+	if err := c.handle(ctx, record); err != nil {
+		span.SetStatus(codes.Error, "command processing failed")
+		return err
+	}
+	return nil
 }

@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/generated/trip/v1"
@@ -38,6 +39,9 @@ func TestUnaryInterceptorObservesInternalErrors(t *testing.T) {
 		}, storageDetails},
 		{"panic", func(context.Context, any) (any, error) { panic(panicDetails) }, "error.type"},
 	}
+	const traceID = "7e7790107bb93ff14be971a6b2b84f37"
+	const parentID = "221fea5676a03550"
+	const traceState = "example=opaque"
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -50,7 +54,8 @@ func TestUnaryInterceptorObservesInternalErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 			i := serverInterceptor{logger: slog.New(slog.NewJSONHandler(&logs, nil)), tracer: tracer.Tracer("test"), duration: duration}
-			_, err = i.unary(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: tripv1.TripService_GetTrip_FullMethodName}, tc.handler)
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("traceparent", "00-"+traceID+"-"+parentID+"-01", "tracestate", traceState))
+			_, err = i.unary(ctx, nil, &grpc.UnaryServerInfo{FullMethod: tripv1.TripService_GetTrip_FullMethodName}, tc.handler)
 			if got := status.Convert(err); got.Code() != codes.Internal || got.Message() != internalMessage {
 				t.Fatalf("status = %v", got)
 			}
@@ -59,8 +64,13 @@ func TestUnaryInterceptorObservesInternalErrors(t *testing.T) {
 			if got := logs.String(); !strings.Contains(got, tc.log) || !strings.Contains(got, method) || strings.Contains(got, panicDetails) {
 				t.Fatalf("log entry = %s", got)
 			}
-			if ended := spans.Ended(); len(ended) != 1 || ended[0].Name() != method || ended[0].SpanKind() != trace.SpanKindServer || ended[0].Status().Code != otelcodes.Error {
+			ended := spans.Ended()
+			if len(ended) != 1 || ended[0].Name() != method || ended[0].SpanKind() != trace.SpanKindServer || ended[0].Status().Code != otelcodes.Error {
 				t.Fatalf("ended spans = %v", ended)
+			}
+			if parent := ended[0].Parent(); !parent.IsRemote() || parent.SpanID().String() != parentID ||
+				ended[0].SpanContext().TraceID().String() != traceID || ended[0].SpanContext().TraceState().String() != traceState {
+				t.Fatalf("span did not continue incoming trace: parent %v, span %v", parent, ended[0].SpanContext())
 			}
 			var collected metricdata.ResourceMetrics
 			if err := reader.Collect(t.Context(), &collected); err != nil {

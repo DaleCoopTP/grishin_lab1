@@ -19,6 +19,7 @@ import (
 	"github.com/DaleCoopTP/grishin_lab1/internal/gateway/push"
 	grpctransport "github.com/DaleCoopTP/grishin_lab1/internal/grpc"
 	grpctrip "github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip"
+	"github.com/DaleCoopTP/grishin_lab1/internal/grpc/trip/watchpositions"
 	httptransport "github.com/DaleCoopTP/grishin_lab1/internal/http"
 	"github.com/DaleCoopTP/grishin_lab1/internal/http/health"
 	"github.com/DaleCoopTP/grishin_lab1/internal/http/middleware"
@@ -33,6 +34,7 @@ import (
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres/transaction"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/telemetry"
+	"github.com/DaleCoopTP/grishin_lab1/internal/positionstream"
 	triprepository "github.com/DaleCoopTP/grishin_lab1/internal/repository/trip"
 	positionlist "github.com/DaleCoopTP/grishin_lab1/internal/usecase/position/list"
 	positionsave "github.com/DaleCoopTP/grishin_lab1/internal/usecase/position/save"
@@ -48,6 +50,7 @@ type Container struct {
 	GRPCHealth     *grpchealth.Server
 	Logger         *slog.Logger
 	positions      *positions.Service
+	streams        *positionstream.Hub
 	commands       *kafka.Consumer
 	stopCommands   func(context.Context) error
 	closeResources func(context.Context)
@@ -58,6 +61,10 @@ type Container struct {
 type tripCompletion func(context.Context, tripdomain.Trip)
 
 func (fn tripCompletion) Completed(ctx context.Context, value tripdomain.Trip) { fn(ctx, value) }
+
+type positionSaved func(context.Context, tripdomain.Position)
+
+func (fn positionSaved) Saved(ctx context.Context, value tripdomain.Position) { fn(ctx, value) }
 
 func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	logger := telemetry.NewLogger(cfg.LogLevel)
@@ -114,7 +121,8 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		return nil, err
 	}
 	closeBroker = broker.Close
-	tripPublisher, err := kafka.NewTripEvents(broker, cfg.TripEventsTopic, cfg.BrokerRequestTimeout, logger, meter)
+	kafkaTracer := sdk.Traces.Tracer("trip-service/kafka")
+	tripPublisher, err := kafka.NewTripEvents(broker, cfg.TripEventsTopic, cfg.BrokerRequestTimeout, logger, meter, kafkaTracer)
 	if err != nil {
 		return nil, err
 	}
@@ -152,17 +160,22 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	commands := kafka.NewConsumer(kafka.ConsumerConfig{
 		Brokers: cfg.BrokerBrokers, Topic: cfg.TripCommandsTopic, Group: cfg.ConsumerGroup,
 		Workers: cfg.ConsumerWorkers, RequestTimeout: cfg.BrokerRequestTimeout, ReconnectDelay: cfg.ConsumerReconnectDelay,
-	}, commandHandler.Handle, logger)
+	}, commandHandler.Handle, logger, kafkaTracer)
 	lag, err = kafka.ObserveConsumerLag(meter, broker, cfg.ConsumerGroup, cfg.TripCommandsTopic, cfg.BrokerRequestTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("register consumer lag: %w", err)
 	}
 	getTrip := get.New(repository)
+	streams := positionstream.New(cfg.WatchPositionsBuffer)
 	finishTrip := finish.New(repository, txManager, tripCompletion(func(ctx context.Context, value tripdomain.Trip) {
+		streams.Finish(value.ID)
 		events.Completed(ctx, value.ID)
 		tripPublisher.Completed(ctx, value)
 	}))
-	savePosition := positionsave.New(repository, txManager, poller, positionEvents)
+	savePosition := positionsave.New(repository, txManager, poller, positionSaved(func(ctx context.Context, value tripdomain.Position) {
+		streams.Publish(value)
+		positionEvents.Saved(ctx, value)
+	}))
 	listPositions := positionlist.New(repository)
 	writer := response.New()
 	createHandler := httpcreate.New(createTrip, writer)
@@ -186,7 +199,8 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		WriteTimeout:      cfg.HTTPWriteTimeout,
 		IdleTimeout:       cfg.HTTPIdleTimeout,
 	}
-	grpcService := grpctrip.New(createTrip, getTrip, finishTrip, savePosition, listPositions)
+	watcher := watchpositions.New(streams, cfg.WatchPositionsDrainTimeout, getTrip.Get)
+	grpcService := grpctrip.New(createTrip, getTrip, finishTrip, savePosition, listPositions, watcher)
 	grpcServer, grpcHealth, err := grpctransport.NewServer(grpcService, logger, sdk.Traces.Tracer("trip-service/grpc"), meter)
 	if err != nil {
 		return nil, err
@@ -198,10 +212,16 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		GRPCHealth:     grpcHealth,
 		Logger:         logger,
 		positions:      poller,
+		streams:        streams,
 		commands:       commands,
 		closeResources: closeResources,
 		closed:         make(chan struct{}),
 	}, nil
+}
+
+func (c *Container) BeginShutdown() {
+	c.GRPCHealth.Shutdown()
+	c.streams.Close()
 }
 
 func (c *Container) StartBackground(ctx context.Context) {
