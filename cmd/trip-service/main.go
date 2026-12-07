@@ -4,113 +4,127 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
+
+	"google.golang.org/grpc"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/config"
-	"github.com/DaleCoopTP/grishin_lab1/internal/database"
-	"github.com/DaleCoopTP/grishin_lab1/internal/httpapi"
-	"github.com/DaleCoopTP/grishin_lab1/internal/trips"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/DaleCoopTP/grishin_lab1/internal/container"
 )
 
 func main() {
+	os.Exit(exitCode())
+}
+
+func exitCode() int {
 	cfg, err := config.Load()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "configuration:", err)
-		os.Exit(1)
+		return 1
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel})).With("service", "trip-service")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, cfg, logger); err != nil {
-		logger.Error("service stopped with error", "error", err)
-		os.Exit(1)
+	app, err := container.New(ctx, cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "initialize application:", err)
+		return 1
 	}
+	if err := run(ctx, cfg, app); err != nil {
+		app.Logger.Error("service stopped with error", "error", err)
+		return 1
+	}
+	return 0
 }
 
-func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
-	pool, err := database.Open(ctx, cfg)
+func run(ctx context.Context, cfg config.Config, app *container.Container) error {
+	httpListener, grpcListener, err := listen(ctx, app.Server.Addr, cfg.GRPCAddr)
 	if err != nil {
-		return fmt.Errorf("open database: %w", err)
+		return errors.Join(err, shutdown(ctx, cfg.ShutdownTimeout, app, nil, 0))
 	}
+	serveErr := make(chan error, 2)
+	go serveTransport("HTTP", serveErr, http.ErrServerClosed, func() error { return app.Server.Serve(httpListener) })
+	go serveTransport("gRPC", serveErr, grpc.ErrServerStopped, func() error { return app.GRPCServer.Serve(grpcListener) })
+	app.Logger.Info("HTTP server started", "address", httpListener.Addr().String())
+	app.Logger.Info("gRPC server started", "address", grpcListener.Addr().String())
+	app.StartBackground(ctx)
 
-	txManager := database.NewTxManager(pool, cfg.DatabaseQueryTimeout)
-	repository := trips.NewRepository(txManager, cfg.DatabaseQueryTimeout)
-	service := trips.NewService(repository, txManager)
-	server := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewHandler(service, pool, cfg.DatabaseQueryTimeout, logger),
-		ReadTimeout:       cfg.HTTPReadTimeout,
-		ReadHeaderTimeout: cfg.HTTPReadHeaderTimeout,
-		WriteTimeout:      cfg.HTTPWriteTimeout,
-		IdleTimeout:       cfg.HTTPIdleTimeout,
-	}
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.HTTPAddr)
-	if err != nil {
-		pool.Close()
-		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
-	}
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- server.Serve(listener) }()
-	logger.Info("HTTP server started", "address", listener.Addr().String())
-
+	pending := cap(serveErr)
 	select {
-	case err := <-serveErr:
-		if !errors.Is(err, http.ErrServerClosed) {
-			_ = server.Close()
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-			defer cancel()
-			if closeErr := closePool(cleanupCtx, pool); closeErr != nil {
-				return errors.Join(fmt.Errorf("serve HTTP: %w", err), closeErr)
-			}
-			return fmt.Errorf("serve HTTP: %w", err)
-		}
-		pool.Close()
-		return nil
+	case err = <-serveErr:
+		pending--
 	case <-ctx.Done():
-		return shutdown(ctx, cfg, logger, server, serveErr, pool)
 	}
+	return errors.Join(err, shutdown(ctx, cfg.ShutdownTimeout, app, serveErr, pending))
 }
 
-func shutdown(ctx context.Context, cfg config.Config, logger *slog.Logger, server *http.Server, serveErr <-chan error, pool *pgxpool.Pool) error {
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-	defer cancel()
-	logger.Info("graceful shutdown started")
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		_ = server.Close()
-		return fmt.Errorf("graceful shutdown exceeded %s: %w", cfg.ShutdownTimeout, err)
+func listen(ctx context.Context, httpAddr, grpcAddr string) (httpListener, grpcListener net.Listener, err error) {
+	var cfg net.ListenConfig
+	httpListener, err = cfg.Listen(ctx, "tcp", httpAddr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen HTTP on %s: %w", httpAddr, err)
 	}
+	grpcListener, err = cfg.Listen(ctx, "tcp", grpcAddr)
+	if err != nil {
+		return nil, nil, errors.Join(fmt.Errorf("listen gRPC on %s: %w", grpcAddr, err), httpListener.Close())
+	}
+	return httpListener, grpcListener, nil
+}
+
+func serveTransport(name string, result chan<- error, stopped error, serve func() error) {
+	if err := serve(); err != nil && !errors.Is(err, stopped) {
+		result <- fmt.Errorf("serve %s: %w", name, err)
+		return
+	}
+	result <- nil
+}
+
+func shutdown(ctx context.Context, timeout time.Duration, app *container.Container, serveErr <-chan error, pending int) error {
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+	app.Logger.Info("graceful shutdown started")
+	app.BeginShutdown()
+
+	done := make(chan error, 1)
+	go func() {
+		err := drainServers(shutdownCtx, app.Server, app.GRPCServer)
+		for range pending {
+			err = errors.Join(err, <-serveErr)
+		}
+		done <- errors.Join(err, app.StopBackground(shutdownCtx), app.Close(shutdownCtx))
+	}()
+
+	var err error
 	select {
-	case err := <-serveErr:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("serve HTTP during shutdown: %w", err)
+	case err = <-done:
+		if shutdownCtx.Err() == nil {
+			if err == nil {
+				app.Logger.Info("graceful shutdown completed")
+			}
+			return err
 		}
 	case <-shutdownCtx.Done():
-		_ = server.Close()
-		return fmt.Errorf("wait for HTTP server: %w", shutdownCtx.Err())
 	}
-	if err := closePool(shutdownCtx, pool); err != nil {
-		return err
-	}
-	logger.Info("graceful shutdown completed")
-	return nil
+	// The process must be able to exit even when a request ignores cancellation.
+	go func() { _ = app.Server.Close() }()
+	go app.GRPCServer.Stop()
+	return errors.Join(err, fmt.Errorf("graceful shutdown exceeded %s: %w", timeout, shutdownCtx.Err()))
 }
 
-func closePool(ctx context.Context, pool *pgxpool.Pool) error {
-	closed := make(chan struct{})
+func drainServers(ctx context.Context, httpServer *http.Server, grpcServer *grpc.Server) error {
+	grpcDone := make(chan struct{})
 	go func() {
-		pool.Close()
-		close(closed)
+		grpcServer.GracefulStop()
+		close(grpcDone)
 	}()
-	select {
-	case <-closed:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("close PostgreSQL pool: %w", ctx.Err())
+	err := httpServer.Shutdown(ctx)
+	if err != nil {
+		err = errors.Join(fmt.Errorf("shutdown HTTP: %w", err), httpServer.Close())
 	}
+	<-grpcDone
+	return err
 }
