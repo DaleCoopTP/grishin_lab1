@@ -63,6 +63,11 @@ func TestKafkaCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
+	producer, err := kafka.NewProducer([]string{addr}, timeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer producer.Close()
 	admin := kadm.NewClient(client)
 	if _, err := admin.CreateTopic(ctx, 3, 1, nil, commands); err != nil {
 		t.Fatal(err)
@@ -78,10 +83,11 @@ func TestKafkaCommands(t *testing.T) {
 	broken := []byte("{")
 	first := commandRecord(commands, firstID, firstDriver)
 	duplicate := *first
+	oldTimestamp := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	records := []*kgo.Record{
 		first,
 		&duplicate,
-		{Topic: commands, Key: []byte(firstDriver.String()), Value: broken, Headers: []kgo.RecordHeader{
+		{Topic: commands, Key: []byte(firstDriver.String()), Value: broken, Timestamp: oldTimestamp, Headers: []kgo.RecordHeader{
 			{Key: "traceparent", Value: []byte("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")},
 			{Key: "tracestate", Value: []byte("test=original")},
 		}},
@@ -107,7 +113,7 @@ func TestKafkaCommands(t *testing.T) {
 		if bytes.Equal(record.Value, broken) && badPublishAttempts.Add(1) == 1 {
 			return errors.New("DLQ write not confirmed")
 		}
-		return kafka.Publish(ctx, client, record)
+		return kafka.Publish(ctx, producer, record)
 	}, dlq, timeout, logger, meter)
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +232,7 @@ func assertCommandDLQ(t *testing.T, ctx context.Context, addr, topic string, ori
 			t.Fatalf("got %d DLQ records, want 1", len(records))
 		}
 		record := records[0]
-		if !bytes.Equal(record.Key, original.Key) || !bytes.Equal(record.Value, original.Value) {
+		if !bytes.Equal(record.Key, original.Key) || !bytes.Equal(record.Value, original.Value) || record.Timestamp.UnixMilli() != original.Timestamp.UnixMilli() {
 			t.Fatalf("DLQ record %d differs from its original", i)
 		}
 		headers := make(map[string]string, len(record.Headers))

@@ -12,10 +12,11 @@ import (
 )
 
 func NewProducer(brokers []string, timeout time.Duration) (*kgo.Client, error) {
+	// Publish is bounded by the caller's context. RecordDeliveryTimeout uses
+	// the record timestamp, which can be old when forwarding to the DLQ.
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
 		kgo.DialTimeout(timeout),
-		kgo.RecordDeliveryTimeout(max(timeout, time.Second)),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 	)
 	if err != nil {
