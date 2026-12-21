@@ -14,6 +14,7 @@ import (
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/config"
 	"github.com/DaleCoopTP/grishin_lab1/internal/consumer/tripcommands"
+	"github.com/DaleCoopTP/grishin_lab1/internal/domain/outbox"
 	tripdomain "github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 	"github.com/DaleCoopTP/grishin_lab1/internal/gateway/push"
 	grpctransport "github.com/DaleCoopTP/grishin_lab1/internal/grpc"
@@ -36,12 +37,14 @@ import (
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/telemetry"
 	"github.com/DaleCoopTP/grishin_lab1/internal/positionstream"
+	outboxrepo "github.com/DaleCoopTP/grishin_lab1/internal/repository/outbox"
 	triprepository "github.com/DaleCoopTP/grishin_lab1/internal/repository/trip"
 	positionlist "github.com/DaleCoopTP/grishin_lab1/internal/usecase/position/list"
 	positionsave "github.com/DaleCoopTP/grishin_lab1/internal/usecase/position/save"
 	"github.com/DaleCoopTP/grishin_lab1/internal/usecase/trip/create"
 	"github.com/DaleCoopTP/grishin_lab1/internal/usecase/trip/finish"
 	"github.com/DaleCoopTP/grishin_lab1/internal/usecase/trip/get"
+	outboxworker "github.com/DaleCoopTP/grishin_lab1/internal/worker/outbox"
 	"github.com/DaleCoopTP/grishin_lab1/internal/worker/positions"
 )
 
@@ -54,6 +57,8 @@ type Container struct {
 	streams        *positionstream.Hub
 	commands       *kafka.Consumer
 	stopCommands   func(context.Context) error
+	outbox         *outboxworker.Worker
+	stopOutbox     func(context.Context) error
 	closeResources func(context.Context)
 	closeOnce      sync.Once
 	closed         chan struct{}
@@ -130,6 +135,15 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	}
 	closeBroker = broker.Close
 	kafkaTracer := sdk.Traces.Tracer("trip-service/kafka")
+	outboxRepository := outboxrepo.New(txManager, cfg.DatabaseQueryTimeout)
+	outboxWorker, err := outboxworker.New(outboxworker.Config{
+		PollInterval: cfg.OutboxPollInterval, BatchSize: cfg.OutboxBatchSize, PublishTimeout: cfg.BrokerRequestTimeout,
+	}, txManager, outboxRepository, func(ctx context.Context, event outbox.Event) error {
+		return kafka.PublishOutbox(ctx, broker, cfg.TripEventsTopic, event, kafkaTracer)
+	}, retryPolicy, meter, logger)
+	if err != nil {
+		return nil, err
+	}
 	publisher := kafka.NewPublisher(broker, retryPolicy)
 	tripPublisher, err := kafka.NewTripEvents(publisher.Publish, cfg.TripEventsTopic, cfg.BrokerRequestTimeout, logger, meter, kafkaTracer)
 	if err != nil {
@@ -227,6 +241,7 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		positions:      poller,
 		streams:        streams,
 		commands:       commands,
+		outbox:         outboxWorker,
 		closeResources: closeResources,
 		closed:         make(chan struct{}),
 	}, nil
@@ -245,19 +260,25 @@ func (c *Container) StartBackground(ctx context.Context) {
 	if c.commands != nil && c.stopCommands == nil {
 		c.stopCommands = c.commands.Start(ctx)
 	}
+	if c.outbox != nil && c.stopOutbox == nil {
+		c.stopOutbox = c.outbox.Start(ctx)
+	}
 }
 
 func (c *Container) StopBackground(ctx context.Context) error {
 	var workers sync.WaitGroup
-	var positionsErr, commandsErr error
+	var positionsErr, commandsErr, outboxErr error
 	if c.positions != nil {
 		workers.Go(func() { positionsErr = c.positions.Stop(ctx) })
 	}
 	if c.stopCommands != nil {
 		workers.Go(func() { commandsErr = c.stopCommands(ctx) })
 	}
+	if c.stopOutbox != nil {
+		workers.Go(func() { outboxErr = c.stopOutbox(ctx) })
+	}
 	workers.Wait()
-	return errors.Join(positionsErr, commandsErr)
+	return errors.Join(positionsErr, commandsErr, outboxErr)
 }
 
 func (c *Container) Close(ctx context.Context) error {

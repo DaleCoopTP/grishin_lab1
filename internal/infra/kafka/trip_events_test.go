@@ -26,8 +26,9 @@ import (
 )
 
 const (
-	eventsTopic = "trip.events.v1"
-	eventType   = "trip.completed"
+	eventsTopic      = "trip.events.v1"
+	eventType        = "trip.completed"
+	eventContentType = "application/json"
 )
 
 func TestCompletedPublishesContractRecord(t *testing.T) {
@@ -109,7 +110,7 @@ func TestPublishTracedReplacesOldTraceHeaders(t *testing.T) {
 	producer := NewMockrecordProducer(gomock.NewController(t))
 	record := &kgo.Record{Topic: eventsTopic, Headers: []kgo.RecordHeader{
 		{Key: traceParent, Value: []byte("old")},
-		{Key: "content-type", Value: []byte("application/json")},
+		{Key: "content-type", Value: []byte(eventContentType)},
 		{Key: "tracestate", Value: []byte("test=old")},
 		{Key: traceParent, Value: []byte("duplicate")},
 	}}
@@ -120,7 +121,7 @@ func TestPublishTracedReplacesOldTraceHeaders(t *testing.T) {
 	}
 	span := spans.Ended()[0].SpanContext()
 	want := "00-" + span.TraceID().String() + "-" + span.SpanID().String() + "-01"
-	if len(record.Headers) != 2 || record.Headers[0].Key != "content-type" || string(record.Headers[0].Value) != "application/json" ||
+	if len(record.Headers) != 2 || record.Headers[0].Key != "content-type" || string(record.Headers[0].Value) != eventContentType ||
 		record.Headers[1].Key != traceParent || string(record.Headers[1].Value) != want {
 		t.Fatalf("unexpected Kafka headers: %v", record.Headers)
 	}
@@ -169,7 +170,7 @@ func assertCompletedRecord(t *testing.T, record *kgo.Record, want trip.Trip, bef
 	}
 	if record.Topic != eventsTopic || string(record.Key) != want.ID.String() || !record.Timestamp.Equal(body.OccurredAt) ||
 		len(record.Headers) != 3 || headers["event_type"] != eventType || headers["event_id"] != body.EventID.String() ||
-		headers["content-type"] != "application/json" {
+		headers["content-type"] != eventContentType {
 		t.Fatalf("unexpected Kafka record metadata: topic=%q key=%q headers=%v timestamp=%v", record.Topic, record.Key, headers, record.Timestamp)
 	}
 }
