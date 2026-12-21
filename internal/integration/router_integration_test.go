@@ -27,6 +27,7 @@ import (
 	httpfinish "github.com/DaleCoopTP/grishin_lab1/internal/http/trip/finish"
 	httpget "github.com/DaleCoopTP/grishin_lab1/internal/http/trip/get"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres/transaction"
+	outboxrepo "github.com/DaleCoopTP/grishin_lab1/internal/repository/outbox"
 	triprepository "github.com/DaleCoopTP/grishin_lab1/internal/repository/trip"
 	positionlist "github.com/DaleCoopTP/grishin_lab1/internal/usecase/position/list"
 	positionsave "github.com/DaleCoopTP/grishin_lab1/internal/usecase/position/save"
@@ -48,20 +49,14 @@ func TestTripHTTPContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	if err := pool.Ping(ctx); err != nil {
 		t.Fatal(err)
 	}
 	router := testRouter(pool)
 
 	driverID := uuid.New()
-	defer func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cleanupCancel()
-		if _, err := pool.Exec(cleanupCtx, "DELETE FROM trips WHERE driver_id = $1", driverID); err != nil {
-			t.Errorf("delete test trips: %v", err)
-		}
-	}()
+	cleanupDriver(t, pool, driverID)
 	validBody := fmt.Sprintf(`{"user_id":%q,"driver_id":%q,"start_point":{"latitude":59.9398,"longitude":30.3146},"end_point":{"latitude":59.929,"longitude":30.3626},"price":1450}`, uuid.New().String(), driverID.String())
 
 	request := func(method, path, body, contentType string) *httptest.ResponseRecorder {
@@ -124,13 +119,7 @@ func TestTripHTTPContract(t *testing.T) {
 	assertProblem(t, request(http.MethodPost, missing+"/finish", "", ""), http.StatusNotFound, "trip_not_found")
 
 	keyedDriverID := uuid.New()
-	defer func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cleanupCancel()
-		if _, err := pool.Exec(cleanupCtx, "DELETE FROM trips WHERE driver_id = $1", keyedDriverID); err != nil {
-			t.Errorf("delete keyed trip: %v", err)
-		}
-	}()
+	cleanupDriver(t, pool, keyedDriverID)
 	keyedBody := strings.Replace(validBody, driverID.String(), keyedDriverID.String(), 1)
 	key := uuid.NewString()
 	requestWithKey := func(body, header string) *httptest.ResponseRecorder {
@@ -159,7 +148,7 @@ func testRouter(pool *pgxpool.Pool) http.Handler {
 	repository := triprepository.NewRepository(tx, 3*time.Second)
 	createTrip := create.New(repository, tx, nil)
 	getTrip := get.New(repository)
-	finishTrip := finish.New(repository, tx, nil)
+	finishTrip := finish.New(repository, tx, outboxrepo.New(tx, 3*time.Second), nil)
 	savePosition := positionsave.New(repository, tx, nil, nil)
 	listPositions := positionlist.New(repository)
 	writer := response.New()

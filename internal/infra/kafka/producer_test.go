@@ -90,3 +90,28 @@ func TestPublisherStopsAtDeadlineDuringBackoff(t *testing.T) {
 		}
 	})
 }
+
+func TestPublisherDoesNotReenqueueWhenAcknowledgementArrivesLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		producer := NewMockrecordProducer(gomock.NewController(t))
+		publisher := kafka.NewPublisher(producer, testPublishPolicy(t))
+		var ack func(*kgo.Record, error)
+		producer.EXPECT().TryProduce(gomock.Any(), gomock.Any(), gomock.Any()).
+			Do(func(_ context.Context, _ *kgo.Record, callback func(*kgo.Record, error)) { ack = callback })
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		if err := publisher.Publish(ctx, &kgo.Record{Topic: eventsTopic}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want deadline", err)
+		}
+		done := make(chan struct{})
+		go func() {
+			ack(nil, nil)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("late acknowledgement blocked the producer callback")
+		}
+	})
+}

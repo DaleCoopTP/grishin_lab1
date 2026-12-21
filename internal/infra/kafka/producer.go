@@ -72,13 +72,7 @@ func classifyPublish(err error) retry.Decision {
 		(errors.As(err, &networkErr) && networkErr.Timeout())}
 }
 
-func PublishTraced(ctx context.Context, producer recordProducer, record *kgo.Record, tracer trace.Tracer) error {
-	return publishTraced(ctx, record, tracer, func(ctx context.Context, record *kgo.Record) error {
-		return Publish(ctx, producer, record)
-	})
-}
-
-func publishTraced(ctx context.Context, record *kgo.Record, tracer trace.Tracer, publish func(context.Context, *kgo.Record) error) (err error) {
+func PublishTraced(ctx context.Context, producer recordProducer, record *kgo.Record, tracer trace.Tracer) (err error) {
 	if cause := ctx.Err(); cause != nil {
 		return cause
 	}
@@ -94,7 +88,7 @@ func publishTraced(ctx context.Context, record *kgo.Record, tracer trace.Tracer,
 		headers.delete("tracestate")
 	}
 	propagation.TraceContext{}.Inject(ctx, headers)
-	return publish(ctx, record)
+	return Publish(ctx, producer, record)
 }
 
 func Publish(ctx context.Context, producer recordProducer, record *kgo.Record) error {

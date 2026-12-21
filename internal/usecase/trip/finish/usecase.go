@@ -14,10 +14,11 @@ type Usecase struct {
 	repo   tripRepository
 	tx     txManager
 	events tripEvents
+	outbox outboxWriter
 }
 
-func New(repo tripRepository, tx txManager, events tripEvents) *Usecase {
-	return &Usecase{repo: repo, tx: tx, events: events}
+func New(repo tripRepository, tx txManager, outbox outboxWriter, events tripEvents) *Usecase {
+	return &Usecase{repo: repo, tx: tx, events: events, outbox: outbox}
 }
 
 func (s *Usecase) Finish(ctx context.Context, id uuid.UUID) (tripdomain.Trip, error) {
@@ -36,7 +37,14 @@ func (s *Usecase) Finish(ctx context.Context, id uuid.UUID) (tripdomain.Trip, er
 		if err := s.repo.SaveCompletion(txCtx, trip); err != nil {
 			return err
 		}
-		return s.repo.InsertHistory(txCtx, id, &fromStatus, trip.Status, "Trip finished", now)
+		if err := s.repo.InsertHistory(txCtx, id, &fromStatus, trip.Status, "Trip finished", now); err != nil {
+			return err
+		}
+		event, err := tripdomain.CompletionEvent(trip)
+		if err != nil {
+			return err
+		}
+		return s.outbox.Insert(txCtx, event)
 	}); err != nil {
 		return tripdomain.Trip{}, fmt.Errorf("finish trip: %w", err)
 	}

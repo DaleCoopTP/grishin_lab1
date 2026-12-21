@@ -2,6 +2,7 @@ package finish_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/mock/gomock"
 
+	"github.com/DaleCoopTP/grishin_lab1/internal/domain/outbox"
 	"github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 	"github.com/DaleCoopTP/grishin_lab1/internal/usecase/trip/finish"
 )
@@ -17,10 +19,10 @@ func TestFinish(t *testing.T) {
 	storageErr := errors.New("storage failure")
 	commitErr := errors.New("commit failure")
 	cases := []struct {
-		name                                   string
-		status                                 string
-		getErr, saveErr, historyErr, commitErr error
-		wantErr                                error
+		name                                              string
+		status                                            string
+		getErr, saveErr, historyErr, outboxErr, commitErr error
+		wantErr                                           error
 	}{
 		{name: "success", status: trip.StatusActive},
 		{name: "already completed", status: trip.StatusCompleted, wantErr: trip.ErrCompleted},
@@ -28,6 +30,7 @@ func TestFinish(t *testing.T) {
 		{name: "read failure", getErr: storageErr, wantErr: storageErr},
 		{name: "save failure", status: trip.StatusActive, saveErr: storageErr, wantErr: storageErr},
 		{name: "history failure", status: trip.StatusActive, historyErr: storageErr, wantErr: storageErr},
+		{name: "outbox failure", status: trip.StatusActive, outboxErr: storageErr, wantErr: storageErr},
 		{name: "commit failure", status: trip.StatusActive, commitErr: commitErr, wantErr: commitErr},
 	}
 	for _, tc := range cases {
@@ -35,6 +38,7 @@ func TestFinish(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			repo, tx := NewMocktripRepository(ctrl), NewMocktxManager(ctrl)
 			events := NewMocktripEvents(ctrl)
+			writer := NewMockoutboxWriter(ctrl)
 			committed := false
 			ctx := t.Context()
 			txCtx, cancel := context.WithCancel(ctx)
@@ -63,13 +67,20 @@ func TestFinish(t *testing.T) {
 						return tc.saveErr
 					})
 				if tc.saveErr == nil {
-					repo.EXPECT().InsertHistory(txCtx, id, &initial.Status, trip.StatusCompleted, "Trip finished", gomock.Any()).After(save).
+					history := repo.EXPECT().InsertHistory(txCtx, id, &initial.Status, trip.StatusCompleted, "Trip finished", gomock.Any()).After(save).
 						DoAndReturn(func(_ context.Context, _ uuid.UUID, _ *string, _, _ string, at time.Time) error {
 							if !at.Equal(*saved.FinishedAt) {
 								t.Fatalf("history time %v differs from completion time %v", at, saved.FinishedAt)
 							}
 							return tc.historyErr
 						})
+					if tc.historyErr == nil {
+						writer.EXPECT().Insert(txCtx, gomock.Any()).After(history).
+							DoAndReturn(func(_ context.Context, event outbox.Event) error {
+								assertCompletionEvent(t, event, saved)
+								return tc.outboxErr
+							})
+					}
 				}
 			}
 			if tc.wantErr == nil {
@@ -79,7 +90,7 @@ func TestFinish(t *testing.T) {
 					}
 				})
 			}
-			got, err := finish.New(repo, tx, events).Finish(ctx, id)
+			got, err := finish.New(repo, tx, writer, events).Finish(ctx, id)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Finish: got %v, want %v", err, tc.wantErr)
 			}
@@ -90,5 +101,30 @@ func TestFinish(t *testing.T) {
 				t.Fatalf("Finish: got %+v, want %+v", got, saved)
 			}
 		})
+	}
+}
+
+func assertCompletionEvent(t *testing.T, event outbox.Event, saved trip.Trip) {
+	t.Helper()
+	var payload struct {
+		EventID    uuid.UUID `json:"event_id"`
+		EventType  string    `json:"event_type"`
+		TripID     uuid.UUID `json:"trip_id"`
+		UserID     uuid.UUID `json:"user_id"`
+		DriverID   uuid.UUID `json:"driver_id"`
+		Price      int64     `json:"price"`
+		StartedAt  time.Time `json:"started_at"`
+		FinishedAt time.Time `json:"finished_at"`
+		OccurredAt time.Time `json:"occurred_at"`
+	}
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if event.ID == uuid.Nil || event.AggregateType != "trip" || event.AggregateID != saved.ID ||
+		event.Type != "trip.completed" || payload.EventID != event.ID || payload.EventType != event.Type ||
+		payload.TripID != saved.ID || payload.UserID != saved.UserID || payload.DriverID != saved.DriverID ||
+		payload.Price != saved.Price || !payload.StartedAt.Equal(saved.StartedAt) ||
+		!payload.FinishedAt.Equal(*saved.FinishedAt) || !payload.OccurredAt.Equal(*saved.FinishedAt) {
+		t.Fatalf("unexpected completion event: %+v, payload: %+v", event, payload)
 	}
 }

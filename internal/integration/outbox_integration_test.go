@@ -13,13 +13,19 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/domain/outbox"
+	"github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres/transaction"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
+	"github.com/DaleCoopTP/grishin_lab1/internal/model"
 	outboxrepo "github.com/DaleCoopTP/grishin_lab1/internal/repository/outbox"
+	triprepository "github.com/DaleCoopTP/grishin_lab1/internal/repository/trip"
+	"github.com/DaleCoopTP/grishin_lab1/internal/usecase/trip/create"
+	"github.com/DaleCoopTP/grishin_lab1/internal/usecase/trip/finish"
 	outboxworker "github.com/DaleCoopTP/grishin_lab1/internal/worker/outbox"
 )
 
@@ -299,5 +305,69 @@ func TestOutboxWorkersPublishLockedRowOnlyOnce(t *testing.T) {
 	}
 	if !published || secondCalls != 0 {
 		t.Fatalf("published=%v, calls from second worker=%d", published, secondCalls)
+	}
+}
+
+func TestFinishOutboxFailureRollsBackTripAndHistory(t *testing.T) {
+	outboxRepository, tx, pool := testOutbox(t)
+	ctx := t.Context()
+	trips := triprepository.NewRepository(tx, 3*time.Second)
+	driverID := uuid.New()
+	cleanupDriver(t, pool, driverID)
+	value, err := create.New(trips, tx, nil).Create(ctx, model.CreateTripInput{
+		UserID: uuid.New(), DriverID: driverID, Price: 100,
+		StartPoint: trip.Point{Latitude: 1, Longitude: 2},
+		EndPoint:   trip.Point{Latitude: 3, Longitude: 4},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pool.Exec(ctx, "ALTER TABLE outbox_events ADD CONSTRAINT force_insert_failure CHECK (false)"); err != nil {
+		t.Fatal(err)
+	}
+	service := finish.New(trips, tx, outboxRepository, nil)
+	_, err = service.Finish(ctx, value.ID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "force_insert_failure" {
+		t.Fatalf("Finish: expected outbox insert failure, got %v", err)
+	}
+	var status string
+	var finished bool
+	var historyCount, eventCount int
+	const read = `SELECT status, finished_at IS NOT NULL,
+		(SELECT COUNT(*) FROM trip_status_history WHERE trip_id = $1 AND to_status = 'completed'),
+		(SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = $1)
+		FROM trips WHERE id = $1`
+	if err := pool.QueryRow(ctx, read, value.ID).Scan(&status, &finished, &historyCount, &eventCount); err != nil {
+		t.Fatal(err)
+	}
+	if status != trip.StatusActive || finished || historyCount != 0 || eventCount != 0 {
+		t.Fatalf("partial finish after rollback: status=%q, finished=%v, history=%d, events=%d", status, finished, historyCount, eventCount)
+	}
+
+	if _, err := pool.Exec(ctx, "ALTER TABLE outbox_events DROP CONSTRAINT force_insert_failure"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Finish(ctx, value.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Finish(ctx, value.ID); !errors.Is(err, trip.ErrCompleted) {
+		t.Fatalf("second finish: %v", err)
+	}
+	if err := pool.QueryRow(ctx, read, value.ID).Scan(&status, &finished, &historyCount, &eventCount); err != nil {
+		t.Fatal(err)
+	}
+	if status != trip.StatusCompleted || !finished || historyCount != 1 || eventCount != 1 {
+		t.Fatalf("unexpected persisted finish: status=%q, finished=%v, history=%d, events=%d", status, finished, historyCount, eventCount)
+	}
+	var id, payloadID uuid.UUID
+	var pending bool
+	if err := pool.QueryRow(ctx, `SELECT id, (payload->>'event_id')::uuid, published_at IS NULL
+		FROM outbox_events WHERE aggregate_id = $1`, value.ID).Scan(&id, &payloadID, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if id == uuid.Nil || id != payloadID || !pending {
+		t.Fatalf("persisted event id %s, payload id %s, pending %v", id, payloadID, pending)
 	}
 }

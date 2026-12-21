@@ -14,7 +14,6 @@ import (
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/config"
 	"github.com/DaleCoopTP/grishin_lab1/internal/consumer/tripcommands"
-	"github.com/DaleCoopTP/grishin_lab1/internal/domain/outbox"
 	tripdomain "github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 	"github.com/DaleCoopTP/grishin_lab1/internal/gateway/push"
 	grpctransport "github.com/DaleCoopTP/grishin_lab1/internal/grpc"
@@ -136,19 +135,17 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	closeBroker = broker.Close
 	kafkaTracer := sdk.Traces.Tracer("trip-service/kafka")
 	outboxRepository := outboxrepo.New(txManager, cfg.DatabaseQueryTimeout)
+	outboxSender, err := kafka.NewOutboxSender(broker, cfg.TripEventsTopic, kafkaTracer, meter)
+	if err != nil {
+		return nil, err
+	}
 	outboxWorker, err := outboxworker.New(outboxworker.Config{
 		PollInterval: cfg.OutboxPollInterval, BatchSize: cfg.OutboxBatchSize, PublishTimeout: cfg.BrokerRequestTimeout,
-	}, txManager, outboxRepository, func(ctx context.Context, event outbox.Event) error {
-		return kafka.PublishOutbox(ctx, broker, cfg.TripEventsTopic, event, kafkaTracer)
-	}, retryPolicy, meter, logger)
+	}, txManager, outboxRepository, outboxSender, retryPolicy, meter, logger)
 	if err != nil {
 		return nil, err
 	}
 	publisher := kafka.NewPublisher(broker, retryPolicy)
-	tripPublisher, err := kafka.NewTripEvents(publisher.Publish, cfg.TripEventsTopic, cfg.BrokerRequestTimeout, logger, meter, kafkaTracer)
-	if err != nil {
-		return nil, err
-	}
 	positionEvents, err := telemetry.NewPositionEvents(meter, logger)
 	if err != nil {
 		return nil, err
@@ -194,10 +191,9 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	}
 	getTrip := get.New(repository)
 	streams := positionstream.New(cfg.WatchPositionsBuffer)
-	finishTrip := finish.New(repository, txManager, tripCompletion(func(ctx context.Context, value tripdomain.Trip) {
+	finishTrip := finish.New(repository, txManager, outboxRepository, tripCompletion(func(ctx context.Context, value tripdomain.Trip) {
 		streams.Finish(value.ID)
 		events.Completed(ctx, value.ID)
-		tripPublisher.Completed(ctx, value)
 	}))
 	savePosition := positionsave.New(repository, txManager, poller, positionSaved(func(ctx context.Context, value tripdomain.Position) {
 		streams.Publish(value)

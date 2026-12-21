@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/DaleCoopTP/grishin_lab1/internal/domain/outbox"
 	"github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 )
 
@@ -23,4 +24,8 @@ type txManager interface {
 
 type tripEvents interface {
 	Completed(ctx context.Context, value trip.Trip)
+}
+
+type outboxWriter interface {
+	Insert(ctx context.Context, event outbox.Event) error
 }

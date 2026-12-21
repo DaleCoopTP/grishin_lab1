@@ -20,6 +20,7 @@ import (
 	tripdomain "github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres/transaction"
 	"github.com/DaleCoopTP/grishin_lab1/internal/model"
+	outboxrepo "github.com/DaleCoopTP/grishin_lab1/internal/repository/outbox"
 	triprepository "github.com/DaleCoopTP/grishin_lab1/internal/repository/trip"
 	"github.com/DaleCoopTP/grishin_lab1/internal/usecase/trip/create"
 	"github.com/DaleCoopTP/grishin_lab1/internal/usecase/trip/finish"
@@ -300,7 +301,7 @@ func testTracedUsecases(t *testing.T, tracer pgx.QueryTracer) (tripUsecases, *pg
 	return tripUsecases{
 		create: create.New(repo, txManager, nil),
 		get:    get.New(repo),
-		finish: finish.New(repo, txManager, nil),
+		finish: finish.New(repo, txManager, outboxrepo.New(txManager, 3*time.Second), nil),
 	}, pool
 }
 
@@ -309,6 +310,10 @@ func cleanupDriver(t *testing.T, pool *pgxpool.Pool, driverID uuid.UUID) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if _, err := pool.Exec(ctx, `DELETE FROM outbox_events WHERE aggregate_type = 'trip'
+			AND aggregate_id IN (SELECT id FROM trips WHERE driver_id = $1)`, driverID); err != nil {
+			t.Errorf("delete test outbox events: %v", err)
+		}
 		if _, err := pool.Exec(ctx, "DELETE FROM trips WHERE driver_id = $1", driverID); err != nil {
 			t.Errorf("delete test trips: %v", err)
 		}

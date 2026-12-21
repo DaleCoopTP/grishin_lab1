@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 	time "time"
 
+	outbox "github.com/DaleCoopTP/grishin_lab1/internal/domain/outbox"
 	trip "github.com/DaleCoopTP/grishin_lab1/internal/domain/trip"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
@@ -158,4 +159,42 @@ func (m *MocktripEvents) Completed(ctx context.Context, value trip.Trip) {
 func (mr *MocktripEventsMockRecorder) Completed(ctx, value any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Completed", reflect.TypeOf((*MocktripEvents)(nil).Completed), ctx, value)
+}
+
+// MockoutboxWriter is a mock of outboxWriter interface.
+type MockoutboxWriter struct {
+	ctrl     *gomock.Controller
+	recorder *MockoutboxWriterMockRecorder
+	isgomock struct{}
+}
+
+// MockoutboxWriterMockRecorder is the mock recorder for MockoutboxWriter.
+type MockoutboxWriterMockRecorder struct {
+	mock *MockoutboxWriter
+}
+
+// NewMockoutboxWriter creates a new mock instance.
+func NewMockoutboxWriter(ctrl *gomock.Controller) *MockoutboxWriter {
+	mock := &MockoutboxWriter{ctrl: ctrl}
+	mock.recorder = &MockoutboxWriterMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockoutboxWriter) EXPECT() *MockoutboxWriterMockRecorder {
+	return m.recorder
+}
+
+// Insert mocks base method.
+func (m *MockoutboxWriter) Insert(ctx context.Context, event outbox.Event) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Insert", ctx, event)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Insert indicates an expected call of Insert.
+func (mr *MockoutboxWriterMockRecorder) Insert(ctx, event any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Insert", reflect.TypeOf((*MockoutboxWriter)(nil).Insert), ctx, event)
 }
