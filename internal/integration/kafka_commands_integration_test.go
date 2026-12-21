@@ -64,7 +64,9 @@ func TestKafkaCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	policy, err := retry.New(retry.Config{MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2, Jitter: 0.2})
+	policy, err := retry.New(retry.Config{
+		MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2, Jitter: 0.2,
+	}, noop.NewMeterProvider().Meter("test"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

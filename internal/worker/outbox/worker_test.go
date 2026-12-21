@@ -3,7 +3,6 @@ package outbox_test
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"testing"
 	"testing/synctest"
@@ -26,22 +25,23 @@ func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
 }
 
-type testTx struct{}
-
-func (testTx) Do(ctx context.Context, fn func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	return fn(ctx)
-}
-
 func newWorker(t *testing.T, repo *Mockrepository, publish func(context.Context, outbox.Event) error, meter metric.Meter) *worker.Worker {
 	t.Helper()
-	policy, err := retry.New(retry.Config{MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2, Jitter: 0.2})
+	tx := NewMocktxManager(gomock.NewController(t))
+	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return fn(ctx)
+	})
+	logger := slog.New(slog.DiscardHandler)
+	policy, err := retry.New(retry.Config{
+		MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2, Jitter: 0.2,
+	}, noop.NewMeterProvider().Meter("test"), logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := worker.Config{PollInterval: time.Second, BatchSize: 10, PublishTimeout: 3 * time.Second}
-	w, err := worker.New(cfg, testTx{}, repo, publish, policy, meter, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	w, err := worker.New(cfg, tx, repo, publish, policy, meter, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

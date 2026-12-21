@@ -4,21 +4,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/metric/noop"
+	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/kafka"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
 )
 
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
+
 func testPublishPolicy(t *testing.T) retry.Policy {
 	t.Helper()
-	policy, err := retry.New(retry.Config{MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2, Jitter: 0.2})
+	policy, err := retry.New(retry.Config{
+		MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2, Jitter: 0.2,
+	}, noop.NewMeterProvider().Meter("test"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

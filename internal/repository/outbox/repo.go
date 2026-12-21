@@ -23,8 +23,6 @@ func New(tx *transaction.Manager, queryTimeout time.Duration) *Repository {
 	return &Repository{tx: tx, queryTimeout: queryTimeout}
 }
 
-// Insert adds an event in the caller's transaction. The caller must serialize
-// writes for the aggregate, for example by locking the trip row.
 func (r *Repository) Insert(ctx context.Context, event outbox.Event) error {
 	const query = `
 		INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, created_at)
@@ -43,9 +41,6 @@ func (r *Repository) Insert(ctx context.Context, event outbox.Event) error {
 	return nil
 }
 
-// LockReady locks up to limit events until the transaction ends. Only the
-// oldest unpublished event of an aggregate can be claimed, even when it is
-// delayed or locked by another publisher.
 func (r *Repository) LockReady(ctx context.Context, limit int) ([]outbox.Event, error) {
 	const query = `
 		SELECT e.id, e.aggregate_type, e.aggregate_id, e.event_type, e.payload, e.created_at, e.attempts
@@ -118,7 +113,6 @@ func (r *Repository) update(ctx context.Context, query string, args ...any) erro
 	return nil
 }
 
-// Backlog includes delayed events as well as events ready for publication.
 func (r *Repository) Backlog(ctx context.Context) (pending int64, oldestAgeSeconds float64, err error) {
 	const query = `SELECT COUNT(*), GREATEST(0, EXTRACT(EPOCH FROM (statement_timestamp() - MIN(created_at))))::double precision
 		FROM outbox_events WHERE published_at IS NULL`

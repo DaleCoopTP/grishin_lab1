@@ -87,7 +87,7 @@ func queryCollection(query string) string {
 		case "FROM", "INTO", "UPDATE":
 			name := strings.ToLower(fields[i])
 			switch name {
-			case "trips", "trip_status_history", "trip_idempotency_keys":
+			case "trips", "trip_status_history", "trip_idempotency_keys", "trip_positions", "processed_commands", "outbox_events":
 				return name
 			}
 		}

@@ -3,6 +3,7 @@ package ratelimit
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"testing"
 	"testing/synctest"
@@ -20,7 +21,7 @@ func TestMain(m *testing.M) {
 
 func newBucket(t *testing.T, rps float64, burst int) *Bucket {
 	t.Helper()
-	b, err := New(rps, burst, noop.NewMeterProvider().Meter("test"))
+	b, err := New(rps, burst, "test", noop.NewMeterProvider().Meter("test"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,6 @@ func TestIdleRefillStopsAtBurst(t *testing.T) {
 			}
 		}
 
-		// A timer advances the synctest clock without waiting in real time.
 		<-time.After(time.Second)
 		start := time.Now()
 		for range 3 {
@@ -124,7 +124,7 @@ func TestDecisionMetric(t *testing.T) {
 				t.Error(err)
 			}
 		}()
-		b, err := New(1, 1, provider.Meter("test"))
+		b, err := New(1, 1, "test", provider.Meter("test"), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,6 +141,9 @@ func TestDecisionMetric(t *testing.T) {
 		if err := b.Wait(deadline); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("expired deadline: %v", err)
 		}
+		if err := b.Wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		var collected metricdata.ResourceMetrics
 		if err := reader.Collect(t.Context(), &collected); err != nil {
 			t.Fatal(err)
@@ -156,16 +159,17 @@ func TestDecisionMetric(t *testing.T) {
 					t.Fatalf("unexpected metric type %T", m.Data)
 				}
 				for _, pt := range sum.DataPoints {
+					if op, _ := pt.Attributes.Value("operation"); op.AsString() != "test" {
+						t.Errorf("unexpected operation: %v", op)
+					}
 					if value, ok := pt.Attributes.Value("result"); ok {
 						got[value.AsString()] += pt.Value
 					}
 				}
 			}
 		}
-		for _, result := range []string{"allowed", "canceled", "deadline"} {
-			if got[result] != 1 {
-				t.Errorf("decisions[%s] = %d, want 1", result, got[result])
-			}
+		if len(got) != 2 || got["allowed"] != 1 || got["throttled"] != 2 {
+			t.Errorf("decisions = %v, want one immediate and two throttled calls", got)
 		}
 	})
 }
@@ -181,7 +185,7 @@ func TestRejectsInvalidLimits(t *testing.T) {
 		{math.NaN(), 1},
 		{1, 0},
 	} {
-		if _, err := New(tt.rps, tt.burst, noop.NewMeterProvider().Meter("test")); err == nil {
+		if _, err := New(tt.rps, tt.burst, "test", noop.NewMeterProvider().Meter("test"), slog.New(slog.DiscardHandler)); err == nil {
 			t.Errorf("accepted RPS=%g and burst=%d", tt.rps, tt.burst)
 		}
 	}

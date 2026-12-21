@@ -43,6 +43,8 @@ func (c *Consumer) Start(ctx context.Context) func(context.Context) error {
 		defer close(done)
 		defer cancelWork()
 		defer stopPolling()
+		c.logger.InfoContext(workCtx, "Kafka command consumer started")
+		defer c.logger.InfoContext(workCtx, "Kafka command consumer stopped")
 		c.run(pollCtx, workCtx)
 	}()
 	return func(ctx context.Context) error {

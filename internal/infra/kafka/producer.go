@@ -26,8 +26,6 @@ func NewProducer(brokers []string, timeout time.Duration, policy retry.Policy) (
 		kgo.SeedBrokers(brokers...),
 		kgo.DialTimeout(timeout),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
-		// Prefer application retries for confirmed failures. franz-go keeps
-		// control of the sequence when the result of an idempotent write is unknown.
 		kgo.RecordRetries(0),
 		kgo.UnknownTopicRetries(0),
 		kgo.RetryBackoffFn(func(failures int) time.Duration { return policy.Delay(failures - 1) }),
@@ -38,8 +36,6 @@ func NewProducer(brokers []string, timeout time.Duration, policy retry.Policy) (
 	return client, nil
 }
 
-// Publisher retries failed confirmations within the deadline supplied by the
-// caller. A record is never re-enqueued just because the caller stopped waiting.
 type Publisher struct {
 	producer recordProducer
 	policy   retry.Policy
@@ -50,9 +46,7 @@ func NewPublisher(producer recordProducer, policy retry.Policy) *Publisher {
 }
 
 func (p *Publisher) Publish(ctx context.Context, record *kgo.Record) error {
-	return p.policy.Do(ctx, func(ctx context.Context) error {
-		// franz-go writes delivery fields to the submitted record. Use a fresh
-		// envelope on every attempt with identical key, payload, and headers.
+	return p.policy.Do(ctx, "kafka.dlq", func(ctx context.Context) error {
 		attempt := *record
 		attempt.Headers = slices.Clone(record.Headers)
 		return Publish(ctx, p.producer, &attempt)

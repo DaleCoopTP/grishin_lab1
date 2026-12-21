@@ -49,8 +49,6 @@ type Breaker struct {
 	successes int
 	probes    int
 
-	// Each admission period has a distinct context. Opening the circuit
-	// cancels calls in that period and invalidates their eventual results.
 	gate     context.Context
 	stopGate context.CancelFunc
 
@@ -75,8 +73,6 @@ func New(ctx context.Context, cfg Config, meter metric.Meter) (*Breaker, error) 
 	return b, nil
 }
 
-// Do admits an attempt before it can wait on downstream resources.
-// Ignored attempts do not count as successes or failures.
 func (b *Breaker) Do(ctx context.Context, call func(context.Context) (Outcome, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -100,12 +96,16 @@ func (b *Breaker) Do(ctx context.Context, call func(context.Context) (Outcome, e
 	return err
 }
 
-// IsOpen lets the retry loop skip backoff when a failed call just opened the
-// circuit. Admission after the cooldown is evaluated by Do.
 func (b *Breaker) IsOpen() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.state == open
+}
+
+func (b *Breaker) Opened() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.gate.Done()
 }
 
 func (b *Breaker) acquire(ctx context.Context) (context.Context, error) {
@@ -120,7 +120,6 @@ func (b *Breaker) acquire(ctx context.Context) (context.Context, error) {
 		b.transition(ctx, halfOpen)
 	}
 	if b.state == halfOpen {
-		// Reserve only as many probes as are needed to close the circuit.
 		if b.probes >= b.cfg.SuccessThreshold-b.successes {
 			return nil, ErrProbeLimit
 		}

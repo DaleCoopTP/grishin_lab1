@@ -10,7 +10,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/domain/outbox"
-	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres/transaction"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
 )
 
@@ -22,7 +21,7 @@ type Config struct {
 
 type Worker struct {
 	cfg     Config
-	tx      transaction.TxManager
+	tx      txManager
 	repo    repository
 	publish func(context.Context, outbox.Event) error
 	policy  retry.Policy
@@ -30,7 +29,7 @@ type Worker struct {
 	logger  *slog.Logger
 }
 
-func New(cfg Config, tx transaction.TxManager, repo repository, publish func(context.Context, outbox.Event) error,
+func New(cfg Config, tx txManager, repo repository, publish func(context.Context, outbox.Event) error,
 	policy retry.Policy, meter metric.Meter, logger *slog.Logger,
 ) (*Worker, error) {
 	if cfg.PollInterval <= 0 || cfg.BatchSize <= 0 || cfg.PublishTimeout <= 0 {
@@ -43,13 +42,13 @@ func New(cfg Config, tx transaction.TxManager, repo repository, publish func(con
 	return &Worker{cfg: cfg, tx: tx, repo: repo, publish: publish, policy: policy, metrics: metrics, logger: logger}, nil
 }
 
-// Start polls until stopped. The returned function cancels the active batch
-// and waits for the worker within the shutdown context.
 func (w *Worker) Start(parent context.Context) func(context.Context) error {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		w.logger.InfoContext(ctx, "outbox publisher started")
+		defer w.logger.InfoContext(ctx, "outbox publisher stopped")
 		ticker := time.NewTicker(w.cfg.PollInterval)
 		defer ticker.Stop()
 		for {
@@ -58,7 +57,7 @@ func (w *Worker) Start(parent context.Context) func(context.Context) error {
 				return
 			case <-ticker.C:
 				if err := w.PublishBatch(ctx); err != nil && ctx.Err() == nil {
-					w.logger.WarnContext(ctx, "outbox poll failed", "error", err)
+					w.logger.ErrorContext(ctx, "outbox poll failed", "error", err)
 				}
 			}
 		}
@@ -74,8 +73,6 @@ func (w *Worker) Start(parent context.Context) func(context.Context) error {
 	}
 }
 
-// PublishBatch processes up to BatchSize events. Each row remains locked until
-// its outcome is committed. A failed delivery is retried in a later poll.
 func (w *Worker) PublishBatch(ctx context.Context) error {
 	var counts batchCounts
 	batchErr := w.tx.Do(ctx, func(ctx context.Context) error {
@@ -106,8 +103,6 @@ func (w *Worker) publishLocked(ctx context.Context) (batchCounts, error) {
 	if err != nil || len(events) == 0 {
 		return counts, err
 	}
-	// The whole batch shares a Kafka budget. Keep half of the remaining
-	// transaction time for recording results and committing PostgreSQL.
 	budget := w.cfg.PublishTimeout
 	if deadline, ok := ctx.Deadline(); ok {
 		budget = min(budget, time.Until(deadline)/2)
@@ -119,7 +114,9 @@ func (w *Worker) publishLocked(ctx context.Context) (batchCounts, error) {
 		if publishCtx.Err() != nil {
 			break
 		}
-		err := w.publish(publishCtx, event)
+		err := w.policy.Attempt(publishCtx, "kafka.outbox", event.Attempts+1, func(ctx context.Context) error {
+			return w.publish(ctx, event)
+		})
 		if ctx.Err() != nil {
 			return counts, ctx.Err()
 		}

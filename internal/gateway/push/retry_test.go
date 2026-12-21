@@ -5,6 +5,7 @@ package push
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,12 +27,15 @@ import (
 
 func newRetryClient(t *testing.T, rpc pushv1.PushServiceClient, rps float64) *Client {
 	t.Helper()
-	policy, err := retry.New(retry.Config{MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: time.Second, Multiplier: 2, Jitter: 0.2})
+	meter := metricnoop.NewMeterProvider().Meter("test")
+	logger := slog.New(slog.DiscardHandler)
+	policy, err := retry.New(retry.Config{
+		MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: time.Second, Multiplier: 2, Jitter: 0.2,
+	}, meter, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	meter := metricnoop.NewMeterProvider().Meter("test")
-	limiter, err := ratelimit.New(rps, 1, meter)
+	limiter, err := ratelimit.New(rps, 1, Operation, meter, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +190,36 @@ func TestOpenCircuitSkipsTokenWaitAndNetwork(t *testing.T) {
 		rpc.EXPECT().SendPush(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&pushv1.SendPushResponse{}, nil)
 		if err := client.RequestPosition(t.Context(), uuid.New(), uuid.New()); err != nil || breaker.IsOpen() {
 			t.Fatalf("recovery probe did not close the circuit: %v", err)
+		}
+	})
+}
+
+func TestOpenCircuitInterruptsAnotherWorkersBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rpc := NewMockPushServiceClient(gomock.NewController(t))
+		client := newRetryClient(t, rpc, 100)
+		breaker, err := circuitbreaker.New(t.Context(), circuitbreaker.Config{
+			FailureThreshold: 2, OpenTimeout: time.Second, SuccessThreshold: 1,
+		}, metricnoop.NewMeterProvider().Meter("test"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.breaker = breaker
+		rpc.EXPECT().SendPush(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(nil, status.Error(codes.Unavailable, "temporary")).Times(2)
+		first := make(chan error, 1)
+		go func() { first <- client.RequestPosition(t.Context(), uuid.New(), uuid.New()) }()
+		synctest.Wait()
+		if breaker.IsOpen() {
+			t.Fatal("circuit opened on the first failure")
+		}
+		<-time.After(15 * time.Millisecond)
+		start := time.Now()
+		if err := client.RequestPosition(t.Context(), uuid.New(), uuid.New()); status.Code(err) != codes.Unavailable {
+			t.Fatal(err)
+		}
+		if err := <-first; status.Code(err) != codes.Unavailable || !breaker.IsOpen() || time.Since(start) != 0 {
+			t.Fatalf("backoff ended after %s with %v, open=%v", time.Since(start), err, breaker.IsOpen())
 		}
 	})
 }

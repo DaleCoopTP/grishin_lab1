@@ -3,6 +3,7 @@ package push_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -88,11 +89,13 @@ func newFixture(t *testing.T, timeout time.Duration, stub pushServer) fixture {
 	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("push-test")
 	reader := sdkmetric.NewManualReader()
 	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("push-test")
-	policy, err := retry.New(retry.Config{MaxAttempts: 1, Initial: time.Millisecond, Max: time.Second, Multiplier: 2, Jitter: 0.2})
+	policy, err := retry.New(retry.Config{
+		MaxAttempts: 1, Initial: time.Millisecond, Max: time.Second, Multiplier: 2, Jitter: 0.2,
+	}, noop.NewMeterProvider().Meter("test"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	limiter, err := ratelimit.New(20, 40, noop.NewMeterProvider().Meter("push-test"))
+	limiter, err := ratelimit.New(20, 40, push.Operation, noop.NewMeterProvider().Meter("push-test"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

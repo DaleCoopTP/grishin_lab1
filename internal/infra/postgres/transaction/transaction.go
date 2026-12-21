@@ -72,7 +72,6 @@ func (m *Manager) Executor(ctx context.Context) Executor {
 	return m.pool
 }
 
-// ActiveExecutor returns the transaction bound to this context, if any.
 func (m *Manager) ActiveExecutor(ctx context.Context) (Executor, bool) {
 	tx, ok := ctx.Value(m).(pgx.Tx)
 	return tx, ok

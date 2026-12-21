@@ -9,6 +9,10 @@
 [`docs/course/homework/`](docs/course/homework/) и
 [`docs/course/lectures-and-practice/`](docs/course/lectures-and-practice/).
 
+В ЛР5 за [устойчивость вызовов Push](#устойчивость) отвечают повторы,
+лимитер и Circuit Breaker. [Transactional Outbox](#transactional-outbox)
+сохраняет события до подтверждения Kafka. [Результаты проверок](docs/lab5/pull-request.md).
+
 ## Структура репозитория
 
 ```text
@@ -37,11 +41,13 @@ README.md             описание и инструкция запуска
 ## Архитектура
 
 ```text
-HTTP-хендлер → usecase → домен
+HTTP / gRPC → usecase → домен
                   │
                   └─ контракт репозитория ← PostgreSQL-репозиторий
 
 worker/positions (сканер → очередь → воркеры) → gateway/push → Push Service
+FinishTrip → PostgreSQL (поездка + история + outbox)
+worker/outbox → Kafka (trip.events.v1)
 ```
 
 Создание, чтение и завершение поездки, сохранение координаты и получение
@@ -61,8 +67,8 @@ usecase, usecase описывает нужные ему операции реп�
 ## Запуск
 
 Нужны Go 1.25.7+ и установленный [`tripgoctl`](https://github.com/course-go-autumn-2026/course-infra).
-Окружение ЛР4 поднимает PostgreSQL, стек observability, заглушку Push Service и Redpanda.
-Из корня репозитория выполните:
+Окружение ЛР5 поднимает PostgreSQL, стек наблюдаемости, заглушку Push Service и Redpanda.
+Команды выполняются из корня репозитория.
 
 ```bash
 tripgoctl cluster start          # один раз на машине
@@ -128,9 +134,9 @@ grpcurl -plaintext -d "{\"trip_id\":\"$TRIP_ID\"}" localhost:9091 \
 
 ## Переменные окружения
 
-Полный пример лежит в [`.env.example`](.env.example). Все значения ниже задаются
-через окружение. В таблице указаны значения из примера; `DATABASE_URL` берите из
-`.env`, который создал `tripgoctl`.
+Примеры значений взяты из [`.env.example`](.env.example). Адрес БД берите из
+`.env`, который создал `tripgoctl`. Настройки повторов, лимитера и Circuit Breaker
+собраны в разделе [«Устойчивость»](#устойчивость).
 
 | Переменная | Назначение | Пример |
 |---|---|---|
@@ -148,7 +154,7 @@ grpcurl -plaintext -d "{\"trip_id\":\"$TRIP_ID\"}" localhost:9091 \
 | `DATABASE_MAX_CONN_LIFETIME` | срок жизни соединения | `30m` |
 | `DATABASE_CONNECT_TIMEOUT` | подключение и стартовый `Ping` | `5s` |
 | `DATABASE_QUERY_TIMEOUT` | запросы и транзакции | `3s` |
-| `POSITION_CHECK_INTERVAL` | период сканера устаревших поездок и пауза между повторными пушами | `30s` |
+| `POSITION_CHECK_INTERVAL` | период проверки устаревших поездок | `30s` |
 | `POSITION_STALE_AFTER` | через сколько без координат поездка считается устаревшей | `60s` |
 | `POSITION_WORKERS` | число воркеров опроса | `4` |
 | `POSITION_QUEUE_SIZE` | ёмкость очереди опроса | `100` |
@@ -156,10 +162,13 @@ grpcurl -plaintext -d "{\"trip_id\":\"$TRIP_ID\"}" localhost:9091 \
 | `WATCH_POSITIONS_BUFFER` | ёмкость очереди координат на подписчика | `32` |
 | `WATCH_POSITIONS_DRAIN_TIMEOUT` | время отправки оставшихся координат после завершения поездки | `1s` |
 | `PUSH_GRPC_ADDR` | gRPC-адрес Push Service в формате `host:port` | `localhost:9095` |
-| `PUSH_REQUEST_TIMEOUT` | таймаут одного запроса в Push Service | `1s` |
+| `PUSH_REQUEST_TIMEOUT` | общий дедлайн задачи, включая ожидание токена и повторы | `1s` |
+| `PUSH_ATTEMPT_TIMEOUT` | таймаут одного вызова Push по gRPC | `500ms` |
 | `BROKER_BROKERS` | адреса Kafka в формате `host:port` через запятую | `localhost:19092` |
 | `BROKER_REQUEST_TIMEOUT` | таймаут публикации, коммита оффсетов и замера лага | `3s` |
 | `TRIP_EVENTS_TOPIC` | топик событий поездок | `trip.events.v1` |
+| `OUTBOX_POLL_INTERVAL` | период проверки outbox | `1s` |
+| `OUTBOX_BATCH_SIZE` | максимум событий за одну выборку | `100` |
 | `TRIP_COMMANDS_TOPIC` | входящий топик команд | `trip.commands.v1` |
 | `TRIP_COMMANDS_DLQ_TOPIC` | топик необработанных команд | `trip.commands.v1.dlq` |
 | `CONSUMER_GROUP` | группа consumer | `trip-service` |
@@ -180,9 +189,8 @@ grpcurl -plaintext -d "{\"trip_id\":\"$TRIP_ID\"}" localhost:9091 \
 go build ./...
 make generate
 make migrate
-make migrate-down
 make lint
-make test
+make test TEST_FLAGS=-count=2
 ```
 
 `make test` запускает unit-тесты с `-race` и печатает покрытие по пакетам и по
@@ -198,12 +206,10 @@ make test
 
 ```bash
 go tool goose -dir migrations postgres "$TEST_DATABASE_URL" up
-make test-integration
-make test TEST_FLAGS=-count=2
 make test-integration TEST_FLAGS=-count=2
 ```
 
-`make test-integration` без `TEST_DATABASE_URL` не запустится; тесты идут с
+`make test-integration` требует `TEST_DATABASE_URL` и запускает тесты с
 `-race -tags=integration`. Они сами создают и удаляют свои данные, в том числе
 временные триггеры для проверки отката. Проверка плана запроса опроса вставляет
 20 000 поездок внутри транзакции и потом откатывает её.
@@ -294,9 +300,9 @@ PostgreSQL ───────────────────────
    POST .../positions ───────┘ снимает поездку   │ забирают
    (после коммита)               из очереди      ▼
                                  воркеры: POSITION_WORKERS горутин
-                                           │ один запрос, PUSH_REQUEST_TIMEOUT
+                                           │ общий дедлайн PUSH_REQUEST_TIMEOUT
                                            ▼
-                                 Push Service: POST /api/v1/push
+                                 Push Service (gRPC SendPush)
 ```
 
 ### Выборка
@@ -373,44 +379,19 @@ Execution Time: 0.090 ms
 
 ### Воркеры
 
-`POSITION_WORKERS` горутин стартуют вместе с сервисом и работают до остановки,
-отдельная горутина на задачу не создаётся. На каждую задачу даётся
-`PUSH_REQUEST_TIMEOUT` и одна попытка, ретраев нет. Если вызов вернул ошибку или
-запаниковал, воркер пишет `Warn`, учитывает результат как `result="error"` и
-берёт следующую задачу.
-
-### Пауза между пушами
-
-Сервис не запоминает, что команду уже отправляли. Если устройство не ответило,
-поездка попадёт в выборку на следующем тике, поэтому повторный запрос уходит не
-чаще раза в `POSITION_CHECK_INTERVAL`. Из-за этого период тикера нельзя ставить
-в секунду. В проде хранили бы время последней отправки и задавали бы два
-интервала отдельно.
-
-### Гейтвей
-
-Гейтвей использует gRPC-вызов `PushService/SendPush` для всех команд воркеров.
-Они разделяют одно соединение, созданное при старте сервиса. Для каждого
-вызова клиент задаёт `PUSH_REQUEST_TIMEOUT`. Коды `UNAVAILABLE`,
-`DEADLINE_EXCEEDED` и `RESOURCE_EXHAUSTED` видны в логе воркера и различаются
-по атрибуту `rpc.grpc.status_code` метрики `rpc.client.duration`.
+Все воркеры используют одно gRPC-соединение с Push Service. Задача включает
+все попытки `SendPush` с одним `request_id`. Если задача завершилась ошибкой
+или клиент вызвал панику, воркер пишет `Warn` и продолжает работу. Если
+координаты так и не пришли, на следующем тике сканер может снова поставить
+поездку в очередь. Это уже новая задача.
 
 ### Остановка
 
-Порядок остановки задан в `cmd/trip-service/main.go`, и всё укладывается в общий
-`SHUTDOWN_TIMEOUT`:
-
-1. подписки на координаты закрываются, затем HTTP- и gRPC-серверы перестают
-   принимать запросы и ждут текущие;
-2. сканер останавливается, и новые задачи больше не появляются;
-3. воркеры дорабатывают то, что уже стоит в очереди. Если бюджет кончился,
-   текущие запросы отменяются, а лог и ошибка остановки показывают, сколько
-   задач осталось необработанными;
-4. закрываются gRPC-соединение с Push Service, телеметрия и пул БД.
-
-В обратном порядке закрытый пул БД оборвал бы сканер посреди обхода, а воркеры
-потеряли бы задачи из очереди. Сам сигнал воркеров не прерывает, они
-останавливаются только на шаге 3.
+По сигналу сервис закрывает подписки и ждёт завершения текущих HTTP- и
+gRPC-запросов. Затем он параллельно останавливает опрос поездок, обработку
+команд Kafka и публикацию outbox. Воркеры разбирают очередь в пределах
+`SHUTDOWN_TIMEOUT`. После остановки фоновых компонентов сервис закрывает
+клиенты Kafka и Push, телеметрию и пул БД.
 
 ### Метрики
 
@@ -422,7 +403,8 @@ Execution Time: 0.090 ms
 | `tripgo.position_requests.queue.size` | gauge | сколько задач ждёт в очереди |
 | `tripgo.position_requests.workers.active` | gauge | сколько воркеров заняты |
 | `tripgo.position_requests{result}` | counter | `success`, `error`, `dropped` |
-| `tripgo.position_requests.duration{result}` | histogram, с | сколько занял вызов Push Service |
+| `tripgo.position_requests.duration{result}` | histogram, с | время всей задачи с ожиданием и повторами |
+| `rpc.client.duration` | histogram, с | время каждой попытки с кодом `rpc.grpc.status_code` |
 
 В Prometheus метрики попадают через OTel Collector (`job="otel-collector"`,
 `exported_job="tripgo/trip-service"`) под такими именами:
@@ -451,29 +433,14 @@ Push Service отвечает медленнее, чем воркеры успе
 
 ### Проверка вручную
 
-После `tripgoctl environment start`, `make migrate` и `make run`:
-
-1. создайте поездку и не шлите координаты. Через `POSITION_STALE_AFTER` в
-   `tripgoctl environment logs push-service` появится `REQUEST_POSITION`, причём
-   не чаще раза в `POSITION_CHECK_INTERVAL`;
-2. шлите координаты каждые 5 секунд (команда есть в
-   [условии ЛР3](docs/course/homework/tasks/03-positions-and-worker-pool/README.md#8-как-проверить-себя)),
-   и команд по этой поездке не будет;
-3. создайте 200 поездок при `POSITION_QUEUE_SIZE=10`: `dropped` растёт, а сервис
-   продолжает отвечать;
-4. задайте заглушке задержку и после проверки верните её. Адрес admin API
-   показан в строке `Push admin` вывода `tripgoctl connect`. Используйте этот
-   URL как `PUSH_ADMIN_URL`:
-
-   ```bash
-   curl -fsS -X POST "$PUSH_ADMIN_URL/admin/behaviour" -H 'content-type: application/json' -d '{"latency_ms":5000}'
-   curl -fsS -X POST "$PUSH_ADMIN_URL/admin/behaviour" -H 'content-type: application/json' -d '{"latency_ms":0}'
-   ```
-
-   Сканер при этом продолжает тикать, а HTTP-ручки отвечают быстро;
-5. перезапустите сервис с активными поездками: опрос продолжится сам;
-6. отправьте `SIGTERM` под нагрузкой, и процесс завершится в пределах
-   `SHUTDOWN_TIMEOUT`.
+1. Создайте поездку и не отправляйте координаты. После `POSITION_STALE_AFTER`
+   на очередном тике в `tripgoctl environment logs push-service` появится
+   `REQUEST_POSITION`.
+2. Присылайте координаты каждые 5 секунд. При стандартных настройках новые
+   запросы координат для этой поездки прекратятся.
+3. Создайте 200 поездок при `POSITION_QUEUE_SIZE=10`. При переполнении растёт
+   счётчик `dropped`, сервис продолжает отвечать.
+4. Перезапустите сервис с активными поездками. Опрос возобновится автоматически.
 
 ### Тесты
 
@@ -489,24 +456,128 @@ Unit-тесты `internal/worker/positions` проходят по всем сц�
 Интеграционные тесты проверяют выборку, батчи, план запроса и то, что
 координата сохраняется атомарно и откатывается при ошибке.
 
-## Событие о завершении поездки
+## Устойчивость
 
-После коммита в PostgreSQL `FinishTrip` через HTTP или gRPC публикует JSON
-`trip.completed` в `TRIP_EVENTS_TOPIC`. Ключ записи — `trip_id`.
-Заголовки `event_type`, `event_id` и `content-type: application/json`
-соответствуют [контракту событий](contracts/events/README.md#tripeventsv1--событие-о-завершении-поездки).
+На запрос координат отводится `PUSH_REQUEST_TIMEOUT` (1 с). В это время
+входят ожидание токена, вызовы Push и паузы между ними. Одна попытка длится
+до `PUSH_ATTEMPT_TIMEOUT` (500 мс) в пределах оставшегося времени. При отмене
+задачи ожидание прекращается.
 
-Время ожидания подтверждения Kafka ограничено `BROKER_REQUEST_TIMEOUT`.
-Если сервис остановится после коммита и до записи в Kafka либо брокер отклонит
-запись, событие может потеряться. При истечении таймаута результат записи может
-быть неизвестен. Ошибка публикации видна в логе `Error` и в
-`tripgo.events.published{result="error"}`. Поездка остаётся завершённой,
-а HTTP-клиент получает `200`. `messaging.publish.duration` измеряет ожидание
-в секундах по топику.
+### Повторы
 
-Чтобы проверить публикацию, завершите поездку и откройте `trip.events.v1`
-в Redpanda Console. Ссылку или команду `rpk` для окружения показывает
-`tripgoctl connect`.
+Push и Kafka используют [общую политику повторов](internal/infra/retry/retry.go).
+
+| Параметр | Пример | Что задаёт |
+|---|---|---|
+| `PUSH_RETRY_MAX_ATTEMPTS` | `3` | число попыток для Push и записи в DLQ, включая первую |
+| `PUSH_BACKOFF_INITIAL` | `100ms` | начальную задержку |
+| `PUSH_BACKOFF_MULTIPLIER` | `2.0` | во сколько раз растёт задержка |
+| `PUSH_BACKOFF_MAX` | `2s` | верхнюю границу задержки |
+| `PUSH_BACKOFF_JITTER` | `0.2` | случайное отклонение до 20% в обе стороны |
+
+Базовая пауза растёт по формуле `initial × multiplierⁿ`, где `n` начинается с нуля.
+Задержка ограничена `max`. С учётом jitter первые две паузы составляют 80–120 мс
+и 160–240 мс. Разброс помогает воркерам избежать одновременных повторов.
+
+- **Push** повторяет вызов при `UNAVAILABLE`, `DEADLINE_EXCEEDED` и `RESOURCE_EXHAUSTED`.
+  В последнем случае значение `retry-after` из метаданных gRPC заменяет
+  расчётную паузу. При `INVALID_ARGUMENT` повтор того же запроса бесполезен.
+- Для **HTTP** общая политика допускает повторы при `5xx` и `429`. Для `429`
+  учитывается `Retry-After` в секундах или в формате HTTP-даты. Остальные
+  `4xx` завершают вызов.
+- При записи в **Kafka DLQ** сервис повторяет попытку при временных ошибках
+  брокера, сетевых сбоях и таймаутах в рамках `BROKER_REQUEST_TIMEOUT`.
+  При ошибке авторизации или `CorruptMessage` повторы прекращаются.
+  Для событий поездки следующую попытку планирует [воркер outbox](#transactional-outbox).
+
+### Лимитер и Circuit Breaker
+
+Воркеры одного процесса делят [token bucket](internal/infra/ratelimit/bucket.go).
+Он вмещает `PUSH_RATE_LIMIT_BURST=40` токенов и пополняется со скоростью
+`PUSH_RATE_LIMIT_RPS=20` токенов в секунду. Каждая попытка тратит один токен.
+**Если токенов нет, воркер ждёт до дедлайна задачи.** Так короткий всплеск
+можно переждать, а при длительной перегрузке воркер освободится по таймауту.
+
+Общий [Circuit Breaker](internal/infra/circuitbreaker/breaker.go) проверяет
+состояние Push до ожидания токена.
+
+1. В `closed` после `PUSH_BREAKER_FAILURE_THRESHOLD=5` сбоев подряд брейкер
+   открывается. Учитываются три повторяемых кода gRPC и `INTERNAL`.
+2. В `open` задачи сразу завершаются ошибкой без обращения к Push.
+   Открытие также прерывает ожидание токенов и паузы перед повторами.
+3. Через `PUSH_BREAKER_OPEN_TIMEOUT=10s` следующий запрос переводит брейкер
+   в `half-open`. После `PUSH_BREAKER_SUCCESS_THRESHOLD=2` успешных проб
+   обычный режим восстанавливается. Сбой пробы снова открывает брейкер.
+
+Повторы видны в `tripgo.retry.attempts{operation,outcome}` (`retry`, `success`,
+`exhausted`). В `tripgo.ratelimit.decisions{operation,result}` значение `allowed`
+означает немедленный допуск, `throttled` — ожидание токена. Состояние и переходы
+показывают `tripgo.push.circuit_breaker.state{state}` и
+`tripgo.push.circuit_breaker.transitions{from,to}`.
+
+### Проверка сбоя Push
+
+Оставьте несколько активных поездок без координат. В другом терминале задайте
+задержку и долю ошибок. Полный адрес обработчика показывает `tripgoctl connect`
+в строке `Push admin`.
+
+```bash
+. ./.env
+admin="${PUSH_HTTP_URL}/admin/behaviour"
+curl -fsS -X POST "$admin" -H 'content-type: application/json' \
+  -d '{"fail_rate":0.5,"latency_ms":2000}'
+```
+
+Сравните число вызовов по гистограмме `rpc.client.duration`, размер очереди и число занятых
+воркеров до и после открытия брейкера. Для проверки восстановления задайте
+`{"fail_rate":1,"latency_ms":0}` и дождитесь перехода в `open`.
+После каждого прогона сбрасывайте оба поля и дождитесь успешных проб.
+
+```bash
+curl -fsS -X POST "$admin" -H 'content-type: application/json' \
+  -d '{"fail_rate":0,"latency_ms":0}'
+```
+
+## Transactional Outbox
+
+В одной транзакции PostgreSQL `FinishTrip` обновляет статус поездки,
+добавляет запись в историю и сохраняет событие `trip.completed` в
+[`outbox_events`](migrations/00007_create_outbox_events.sql). При ошибке
+откатываются все три изменения. После коммита клиент получает ответ,
+даже если Kafka недоступна.
+
+[Фоновый воркер](internal/worker/outbox/worker.go) раз в `OUTBOX_POLL_INTERVAL`
+(1 с) выбирает до `OUTBOX_BATCH_SIZE` (100) готовых событий. С помощью
+`FOR UPDATE SKIP LOCKED` реплики пропускают занятые строки. Для каждой
+поездки доступно только самое раннее неопубликованное событие. Ключ Kafka
+равен `trip_id`, формат сообщения задан [контрактом](contracts/events/README.md).
+
+После подтверждения Kafka воркер заполняет `published_at`. При ошибке он
+увеличивает `attempts`, записывает `last_error` и рассчитывает `next_attempt_at`
+по общей формуле задержки. За один проход воркер пробует отправить событие
+один раз. Оно остаётся в БД до подтверждения, даже если брокер недоступен долго.
+
+Доставка допускает дубли. Если процесс остановится после подтверждения Kafka,
+но до коммита в PostgreSQL, воркер снова отправит событие с тем же `event_id`.
+По этому полю потребитель может распознать повтор.
+
+### Проверка доставки
+
+Остановите тестовый брокер, завершите поездку и подставьте её UUID в запрос.
+
+```sql
+SELECT id, attempts, last_error, next_attempt_at, published_at
+FROM outbox_events
+WHERE aggregate_type = 'trip' AND aggregate_id = '<UUID поездки>';
+```
+
+При недоступном брокере `published_at` остаётся пустым. После запуска брокера
+проверьте время публикации и найдите событие с тем же `event_id` в
+`TRIP_EVENTS_TOPIC` (по умолчанию `trip.events.v1`).
+
+`tripgo.outbox.pending` показывает число ожидающих событий, `tripgo.outbox.age` —
+возраст самого старого из них в секундах, `tripgo.outbox.published{result}` —
+число успешных (`ok`) и неудачных (`error`) публикаций.
 
 ## Команды Kafka и DLQ
 
@@ -538,6 +609,7 @@ Consumer вручную коммитит последний обработанн
 ### Трассировка gRPC и Kafka
 
 Сервис продолжает W3C TraceContext из gRPC metadata и Kafka-заголовков.
+Фоновая публикация из outbox начинает отдельный трейс после завершения поездки.
 Спан `publish` указывает топик в `messaging.destination.name` и передаёт
 `traceparent` и, при наличии, `tracestate`. Спан `consume` использует этот
 контекст, поэтому запросы PostgreSQL видны в той же трассе.
@@ -581,7 +653,7 @@ docker run --rm --name trip-service --network trip-lab -p 8080:8080 \
   успехе делает `COMMIT`, а при ошибке или панике `ROLLBACK`. Репозиторий берёт
   транзакцию из контекста, а вне `Do` работает через пул. Вложенный `Do`
   использует текущую транзакцию. Создание поездки с записью истории статуса идёт
-  в одном `Do`, завершение со своей записью в историю тоже.
+  в одном `Do`. При завершении в ту же транзакцию входит запись в outbox.
 - Уровень изоляции Read Committed. Для этих операций его хватает: частичный
   уникальный индекс по `driver_id` не даст создать две активные поездки даже при
   одновременных вставках, а завершение обновляет только строку со статусом
@@ -602,7 +674,5 @@ docker run --rm --name trip-service --network trip-lab -p 8080:8080 \
 - Поездка снимается с опроса только после коммита, так что откатившаяся
   координата запрос не отменяет.
 
-Сервис закрывает обязательные части ЛР1, ЛР2 и ЛР3 и задания со звёздочкой:
-идемпотентное создание и Docker-образ из ЛР1, мутационное тестирование из ЛР2
-([`docs/lab2/mutation-testing`](docs/lab2/mutation-testing/README.md)), выборку
-батчами и приоритетную очередь из ЛР3.
+Результаты [мутационного тестирования ЛР2](docs/lab2/mutation-testing/README.md)
+хранятся в `docs/lab2/`.

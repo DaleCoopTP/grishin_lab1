@@ -25,6 +25,8 @@ import (
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
 )
 
+const Operation = "push.send"
+
 type Config struct {
 	Address        string
 	RequestTimeout time.Duration
@@ -66,15 +68,14 @@ func (c *Client) RequestPosition(ctx context.Context, driverID, tripID uuid.UUID
 		Kind:        pushv1.PushKind_PUSH_KIND_REQUEST_POSITION,
 		Data:        map[string]string{"trip_id": tripID.String()},
 	}
-	err := c.policy.Do(ctx, func(ctx context.Context) error {
+	err := c.policy.Do(ctx, Operation, func(ctx context.Context) error {
 		return c.breaker.Do(ctx, func(ctx context.Context) (circuitbreaker.Outcome, error) {
 			return c.attempt(ctx, req)
 		})
 	}, func(err error) retry.Decision {
-		if c.breaker.IsOpen() {
-			return retry.Decision{}
-		}
-		return classify(err)
+		decision := classify(err)
+		decision.Stop = c.breaker.Opened()
+		return decision
 	})
 	if errors.Is(err, circuitbreaker.ErrOpen) || errors.Is(err, circuitbreaker.ErrProbeLimit) {
 		return err

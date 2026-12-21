@@ -3,6 +3,7 @@ package ratelimit
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"sync"
 	"time"
@@ -13,8 +14,6 @@ import (
 
 const decisionsMetric = "tripgo.ratelimit.decisions"
 
-// Bucket starts full and replenishes tokens on demand. Share one bucket
-// across all workers that send requests to the same service.
 type Bucket struct {
 	mu      sync.Mutex
 	rps     float64
@@ -23,9 +22,11 @@ type Bucket struct {
 	updated time.Time
 
 	decisions metric.Int64Counter
+	operation string
+	logger    *slog.Logger
 }
 
-func New(rps float64, burst int, meter metric.Meter) (*Bucket, error) {
+func New(rps float64, burst int, operation string, meter metric.Meter, logger *slog.Logger) (*Bucket, error) {
 	if !(rps > 0 && rps <= math.MaxFloat64) {
 		return nil, fmt.Errorf("rate limit RPS must be positive and finite")
 	}
@@ -37,28 +38,30 @@ func New(rps float64, burst int, meter metric.Meter) (*Bucket, error) {
 		return nil, fmt.Errorf("create rate limit decisions counter: %w", err)
 	}
 	return &Bucket{
-		rps: rps, burst: float64(burst), tokens: float64(burst), updated: time.Now(), decisions: decisions,
+		rps: rps, burst: float64(burst), tokens: float64(burst), updated: time.Now(),
+		decisions: decisions, operation: operation, logger: logger,
 	}, nil
 }
 
-// Wait acquires one token or returns when ctx ends. Waiters do not reserve
-// tokens, so cancellation does not reduce capacity for other callers.
 func (b *Bucket) Wait(ctx context.Context) error {
-	for ctx.Err() == nil {
-		delay := b.take()
-		if delay == 0 {
-			b.record(ctx, "allowed")
-			return nil
-		}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	delay := b.take()
+	if delay == 0 {
+		b.record(ctx, "allowed")
+		return nil
+	}
+	b.record(ctx, "throttled")
+	b.logger.WarnContext(ctx, "waiting for rate limit token", "operation", b.operation)
+	for delay > 0 {
 		wait(ctx, delay)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		delay = b.take()
 	}
-	err := ctx.Err()
-	result := "canceled"
-	if err == context.DeadlineExceeded {
-		result = "deadline"
-	}
-	b.record(ctx, result)
-	return err
+	return nil
 }
 
 func (b *Bucket) take() time.Duration {
@@ -73,7 +76,6 @@ func (b *Bucket) take() time.Duration {
 		return 0
 	}
 
-	// Round up to avoid spinning if the time until a token is below one nanosecond.
 	ns := math.Ceil((1 - b.tokens) / b.rps * float64(time.Second))
 	if ns >= float64(math.MaxInt64) {
 		return time.Duration(math.MaxInt64)
@@ -82,7 +84,7 @@ func (b *Bucket) take() time.Duration {
 }
 
 func (b *Bucket) record(ctx context.Context, result string) {
-	b.decisions.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+	b.decisions.Add(ctx, 1, metric.WithAttributes(attribute.String("operation", b.operation), attribute.String("result", result)))
 }
 
 func wait(ctx context.Context, delay time.Duration) {

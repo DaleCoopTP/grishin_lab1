@@ -25,7 +25,6 @@ type tripCompletedEvent struct {
 	OccurredAt time.Time `json:"occurred_at"`
 }
 
-// CompletionEvent creates the event stored alongside the completed trip.
 func CompletionEvent(value Trip) (outbox.Event, error) {
 	if value.FinishedAt == nil {
 		return outbox.Event{}, errors.New("trip has no completion timestamp")

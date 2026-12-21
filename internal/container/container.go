@@ -125,7 +125,7 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	retryPolicy, err := retry.New(retry.Config{
 		MaxAttempts: cfg.PushRetryMaxAttempts, Initial: cfg.PushBackoffInitial, Max: cfg.PushBackoffMax,
 		Multiplier: cfg.PushBackoffMultiplier, Jitter: cfg.PushBackoffJitter,
-	})
+	}, meter, logger)
 	if err != nil {
 		return nil, fmt.Errorf("create retry policy: %w", err)
 	}
@@ -151,7 +151,7 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	if err != nil {
 		return nil, err
 	}
-	pushLimiter, err := ratelimit.New(cfg.PushRateLimitRPS, cfg.PushRateLimitBurst, meter)
+	pushLimiter, err := ratelimit.New(cfg.PushRateLimitRPS, cfg.PushRateLimitBurst, push.Operation, meter, logger)
 	if err != nil {
 		return nil, err
 	}

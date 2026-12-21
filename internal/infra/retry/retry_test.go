@@ -3,12 +3,16 @@ package retry
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/goleak"
 )
 
@@ -18,7 +22,9 @@ func TestMain(m *testing.M) {
 
 func newTestPolicy(t *testing.T) Policy {
 	t.Helper()
-	p, err := New(Config{MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2, Jitter: 0.2})
+	p, err := New(Config{
+		MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2, Jitter: 0.2,
+	}, noop.NewMeterProvider().Meter("test"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +67,7 @@ func TestDoRespectsAttemptLimitAndRetryAfter(t *testing.T) {
 		defer cancel()
 		busy := errors.New("busy")
 		calls := 0
-		err := p.Do(ctx, func(context.Context) error {
+		err := p.Do(ctx, "test", func(context.Context) error {
 			want := time.Duration(calls) * 3 * time.Second
 			if got := time.Since(start); got != want {
 				t.Errorf("attempt %d started at %s, want %s", calls+1, got, want)
@@ -78,7 +84,7 @@ func TestDoRespectsAttemptLimitAndRetryAfter(t *testing.T) {
 func TestDoDoesNotRetryPermanentErrors(t *testing.T) {
 	badRequest := errors.New("bad request")
 	calls := 0
-	err := newTestPolicy(t).Do(t.Context(), func(context.Context) error {
+	err := newTestPolicy(t).Do(t.Context(), "test", func(context.Context) error {
 		calls++
 		return badRequest
 	}, func(error) Decision { return HTTPStatus(http.StatusBadRequest, "", time.Time{}) })
@@ -90,7 +96,7 @@ func TestDoDoesNotRetryPermanentErrors(t *testing.T) {
 func TestDoStopsAfterSuccess(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		calls := 0
-		err := newTestPolicy(t).Do(t.Context(), func(context.Context) error {
+		err := newTestPolicy(t).Do(t.Context(), "test", func(context.Context) error {
 			calls++
 			if calls == 1 {
 				return errors.New("temporary timeout")
@@ -121,7 +127,7 @@ func TestDoInterruptsBackoff(t *testing.T) {
 				calls := 0
 				result := make(chan error, 1)
 				go func() {
-					result <- p.Do(ctx, func(context.Context) error {
+					result <- p.Do(ctx, "test", func(context.Context) error {
 						calls++
 						return errors.New("temporary")
 					}, func(error) Decision { return Decision{Retry: true} })
@@ -136,4 +142,69 @@ func TestDoInterruptsBackoff(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAttemptMetrics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		defer func() {
+			if err := provider.Shutdown(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}()
+		p, err := New(Config{MaxAttempts: 2, Initial: time.Second, Max: time.Second, Multiplier: 2, Jitter: 0.2},
+			provider.Meter("test"), slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		busy := errors.New("busy")
+		temporary := func(error) Decision { return Decision{Retry: true} }
+		calls := 0
+		if err := p.Do(t.Context(), "push", func(context.Context) error {
+			calls++
+			if calls == 1 {
+				return busy
+			}
+			return nil
+		}, temporary); err != nil {
+			t.Fatal(err)
+		}
+		fail := func(context.Context) error { return busy }
+		if err := p.Do(t.Context(), "kafka", fail, temporary); !errors.Is(err, busy) {
+			t.Fatal(err)
+		}
+		if err := p.Do(t.Context(), "permanent", fail, func(error) Decision { return Decision{} }); !errors.Is(err, busy) {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		if err := p.Do(ctx, "timeout", fail, temporary); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		var data metricdata.ResourceMetrics
+		if err := reader.Collect(t.Context(), &data); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]int64{"push/retry": 1, "push/success": 1, "kafka/retry": 1, "kafka/exhausted": 1, "timeout/exhausted": 1}
+		for _, scope := range data.ScopeMetrics {
+			for _, m := range scope.Metrics {
+				if m.Name != "tripgo.retry.attempts" {
+					continue
+				}
+				for _, pt := range m.Data.(metricdata.Sum[int64]).DataPoints {
+					op, _ := pt.Attributes.Value("operation")
+					outcome, _ := pt.Attributes.Value("outcome")
+					key := op.AsString() + "/" + outcome.AsString()
+					if pt.Value != want[key] {
+						t.Errorf("%s = %d, want %d", key, pt.Value, want[key])
+					}
+					delete(want, key)
+				}
+			}
+		}
+		if len(want) != 0 {
+			t.Errorf("missing retry metrics: %v", want)
+		}
+	})
 }

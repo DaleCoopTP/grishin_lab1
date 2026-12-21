@@ -121,7 +121,6 @@ func TestOutboxLocksSkipConcurrentPublisherAndKeepAggregateOrder(t *testing.T) {
 			return err
 		}
 		assertOutboxBatch(t, batch, first.ID)
-		// Start an independent database transaction while the first row is locked.
 		if err := tx.Do(ctx, func(replicaCtx context.Context) error {
 			batch, err := repo.LockReady(replicaCtx, 10)
 			if err != nil {
@@ -180,7 +179,9 @@ func TestOutboxWorkerReschedulesAndPublishesAfterRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	policy, err := retry.New(retry.Config{MaxAttempts: 3, Initial: time.Hour, Max: 2 * time.Hour, Multiplier: 2, Jitter: 0.2})
+	policy, err := retry.New(retry.Config{
+		MaxAttempts: 3, Initial: time.Hour, Max: 2 * time.Hour, Multiplier: 2, Jitter: 0.2,
+	}, noop.NewMeterProvider().Meter("test"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +217,6 @@ func TestOutboxWorkerReschedulesAndPublishesAfterRecovery(t *testing.T) {
 		t.Fatalf("after broker failure: pending=%v, delayed=%v, attempts=%d, calls=%d", pending, delayed, attempts, calls)
 	}
 
-	// Move the persisted deadline to the current database time without sleeping.
 	if _, err := pool.Exec(ctx, "UPDATE outbox_events SET next_attempt_at = statement_timestamp() WHERE id = $1", event.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,9 @@ func TestOutboxWorkersPublishLockedRowOnlyOnce(t *testing.T) {
 	if err := tx.Do(ctx, func(ctx context.Context) error { return repo.Insert(ctx, event) }); err != nil {
 		t.Fatal(err)
 	}
-	policy, err := retry.New(retry.Config{MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: time.Second, Multiplier: 2, Jitter: 0.2})
+	policy, err := retry.New(retry.Config{
+		MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: time.Second, Multiplier: 2, Jitter: 0.2,
+	}, noop.NewMeterProvider().Meter("test"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

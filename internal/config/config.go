@@ -210,7 +210,6 @@ func (r *envReader) positiveInt(name string) int {
 	return parsed
 }
 
-// floatInRange reads a finite value in (min, max].
 func (r *envReader) floatInRange(name string, min, max float64) float64 {
 	value := r.required(name)
 	if r.err != nil {

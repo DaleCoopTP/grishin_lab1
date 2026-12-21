@@ -13,8 +13,6 @@ import (
 	"github.com/DaleCoopTP/grishin_lab1/internal/domain/outbox"
 )
 
-// PublishOutbox submits one event. The outbox worker persists the backoff for
-// failures so it can release its PostgreSQL locks before waiting.
 func PublishOutbox(ctx context.Context, producer recordProducer, topic string, event outbox.Event, tracer trace.Tracer) error {
 	record := &kgo.Record{
 		Topic: topic,
@@ -30,8 +28,6 @@ func PublishOutbox(ctx context.Context, producer recordProducer, topic string, e
 	return PublishTraced(ctx, producer, record, tracer)
 }
 
-// NewOutboxSender records the existing Kafka publication metrics for the
-// attempts now made by the background worker.
 func NewOutboxSender(producer recordProducer, topic string, tracer trace.Tracer, meter metric.Meter) (func(context.Context, outbox.Event) error, error) {
 	count, err := meter.Int64Counter("tripgo.events.published", metric.WithUnit("{event}"))
 	if err != nil {
