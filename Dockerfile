@@ -10,5 +10,5 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /trip-service ./cmd/tri
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /trip-service /trip-service
 USER 65532:65532
-EXPOSE 8080
+EXPOSE 8080 9091
 ENTRYPOINT ["/trip-service"]
