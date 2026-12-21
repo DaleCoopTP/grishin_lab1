@@ -29,6 +29,7 @@ import (
 	httpcreate "github.com/DaleCoopTP/grishin_lab1/internal/http/trip/create"
 	httpfinish "github.com/DaleCoopTP/grishin_lab1/internal/http/trip/finish"
 	httpget "github.com/DaleCoopTP/grishin_lab1/internal/http/trip/get"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/circuitbreaker"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/kafka"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres/transaction"
@@ -154,9 +155,16 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	if err != nil {
 		return nil, err
 	}
+	breaker, err := circuitbreaker.New(ctx, circuitbreaker.Config{
+		FailureThreshold: cfg.PushBreakerFailureThreshold, OpenTimeout: cfg.PushBreakerOpenTimeout,
+		SuccessThreshold: cfg.PushBreakerSuccessThreshold,
+	}, meter)
+	if err != nil {
+		return nil, err
+	}
 	pushClient, err := push.New(push.Config{
 		Address: cfg.PushGRPCAddr, RequestTimeout: cfg.PushRequestTimeout, AttemptTimeout: cfg.PushAttemptTimeout,
-	}, retryPolicy, pushLimiter, sdk.Traces.Tracer("trip-service/push"), meter)
+	}, retryPolicy, pushLimiter, breaker, sdk.Traces.Tracer("trip-service/push"), meter)
 	if err != nil {
 		return nil, err
 	}

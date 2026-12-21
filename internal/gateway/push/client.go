@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/generated/push/v1"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/circuitbreaker"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/ratelimit"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
 )
@@ -36,11 +37,12 @@ type Client struct {
 	cfg      Config
 	policy   retry.Policy
 	limiter  *ratelimit.Bucket
+	breaker  *circuitbreaker.Breaker
 	tracer   trace.Tracer
 	duration metric.Float64Histogram
 }
 
-func New(cfg Config, policy retry.Policy, limiter *ratelimit.Bucket, tracer trace.Tracer, meter metric.Meter) (*Client, error) {
+func New(cfg Config, policy retry.Policy, limiter *ratelimit.Bucket, breaker *circuitbreaker.Breaker, tracer trace.Tracer, meter metric.Meter) (*Client, error) {
 	duration, err := meter.Float64Histogram("rpc.client.duration", metric.WithUnit("s"))
 	if err != nil {
 		return nil, fmt.Errorf("create Push Service duration histogram: %w", err)
@@ -51,7 +53,7 @@ func New(cfg Config, policy retry.Policy, limiter *ratelimit.Bucket, tracer trac
 	}
 	return &Client{
 		conn: conn, client: pushv1.NewPushServiceClient(conn), cfg: cfg, policy: policy,
-		limiter: limiter, tracer: tracer, duration: duration,
+		limiter: limiter, breaker: breaker, tracer: tracer, duration: duration,
 	}, nil
 }
 
@@ -65,18 +67,41 @@ func (c *Client) RequestPosition(ctx context.Context, driverID, tripID uuid.UUID
 		Data:        map[string]string{"trip_id": tripID.String()},
 	}
 	err := c.policy.Do(ctx, func(ctx context.Context) error {
-		if err := c.limiter.Wait(ctx); err != nil {
-			return err
+		return c.breaker.Do(ctx, func(ctx context.Context) (circuitbreaker.Outcome, error) {
+			return c.attempt(ctx, req)
+		})
+	}, func(err error) retry.Decision {
+		if c.breaker.IsOpen() {
+			return retry.Decision{}
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return c.send(ctx, req)
-	}, classify)
+		return classify(err)
+	})
+	if errors.Is(err, circuitbreaker.ErrOpen) || errors.Is(err, circuitbreaker.ErrProbeLimit) {
+		return err
+	}
 	if err != nil {
 		return sendError{cause: err}
 	}
 	return nil
+}
+
+func (c *Client) attempt(ctx context.Context, req *pushv1.SendPushRequest) (circuitbreaker.Outcome, error) {
+	if err := c.limiter.Wait(ctx); err != nil {
+		return circuitbreaker.Ignored, err
+	}
+	if err := ctx.Err(); err != nil {
+		return circuitbreaker.Ignored, err
+	}
+	err := c.send(ctx, req)
+	switch status.Code(err) {
+	case codes.OK:
+		return circuitbreaker.Success, nil
+	case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted, codes.Internal:
+		if ctx.Err() != context.Canceled {
+			return circuitbreaker.Failure, err
+		}
+	}
+	return circuitbreaker.Ignored, err
 }
 
 func (c *Client) send(ctx context.Context, req *pushv1.SendPushRequest) error {

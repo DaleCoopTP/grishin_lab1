@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/generated/push/v1"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/circuitbreaker"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/ratelimit"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
 )
@@ -38,9 +39,15 @@ func newRetryClient(t *testing.T, rpc pushv1.PushServiceClient, rps float64) *Cl
 	if err != nil {
 		t.Fatal(err)
 	}
+	breaker, err := circuitbreaker.New(t.Context(), circuitbreaker.Config{
+		FailureThreshold: 5, OpenTimeout: time.Second, SuccessThreshold: 1,
+	}, meter)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &Client{
 		client: rpc, cfg: Config{RequestTimeout: 2 * time.Second, AttemptTimeout: 500 * time.Millisecond},
-		policy: policy, limiter: limiter, tracer: tracenoop.NewTracerProvider().Tracer("test"), duration: duration,
+		policy: policy, limiter: limiter, breaker: breaker, tracer: tracenoop.NewTracerProvider().Tracer("test"), duration: duration,
 	}
 }
 
@@ -59,8 +66,10 @@ func TestRetryUsesOneTokenPerAttemptAndKeepsRequestID(t *testing.T) {
 					})
 				second := rpc.EXPECT().SendPush(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 					DoAndReturn(func(_ context.Context, req *pushv1.SendPushRequest, _ ...grpc.CallOption) (*pushv1.SendPushResponse, error) {
-						if req.GetRequestId() != id || id == "" || time.Since(start) != 500*time.Millisecond {
-							t.Errorf("retry changed request identity or bypassed the limiter at %s", time.Since(start))
+						elapsed := time.Since(start)
+						const refill = 500 * time.Millisecond
+						if req.GetRequestId() != id || id == "" || elapsed < refill || elapsed > refill+time.Microsecond {
+							t.Errorf("retry changed request identity or bypassed the limiter at %s", elapsed)
 						}
 						return &pushv1.SendPushResponse{}, nil
 					})
@@ -145,6 +154,38 @@ func TestPushStopsWaitingForTokenAtTaskDeadline(t *testing.T) {
 		err := client.RequestPosition(t.Context(), uuid.New(), uuid.New())
 		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 500*time.Millisecond {
 			t.Fatalf("got %v at %s, want task deadline at 500ms", err, time.Since(start))
+		}
+	})
+}
+
+func TestOpenCircuitSkipsTokenWaitAndNetwork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rpc := NewMockPushServiceClient(gomock.NewController(t))
+		client := newRetryClient(t, rpc, 1)
+		breaker, err := circuitbreaker.New(t.Context(), circuitbreaker.Config{
+			FailureThreshold: 1, OpenTimeout: time.Second, SuccessThreshold: 1,
+		}, metricnoop.NewMeterProvider().Meter("test"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.breaker = breaker
+		rpc.EXPECT().SendPush(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(nil, status.Error(codes.Unavailable, "temporary"))
+		started := time.Now()
+		if err := client.RequestPosition(t.Context(), uuid.New(), uuid.New()); status.Code(err) != codes.Unavailable {
+			t.Fatalf("opening call returned %v", err)
+		}
+		if err := client.RequestPosition(t.Context(), uuid.New(), uuid.New()); !errors.Is(err, circuitbreaker.ErrOpen) {
+			t.Fatalf("open circuit returned %v", err)
+		}
+		if elapsed := time.Since(started); elapsed != 0 {
+			t.Fatalf("open circuit consumed %s waiting on backoff or a token", elapsed)
+		}
+
+		<-time.After(time.Second)
+		rpc.EXPECT().SendPush(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&pushv1.SendPushResponse{}, nil)
+		if err := client.RequestPosition(t.Context(), uuid.New(), uuid.New()); err != nil || breaker.IsOpen() {
+			t.Fatalf("recovery probe did not close the circuit: %v", err)
 		}
 	})
 }

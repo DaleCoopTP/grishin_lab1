@@ -43,15 +43,18 @@ type Config struct {
 	ConsumerWorkers         int
 	ConsumerReconnectDelay  time.Duration
 
-	PushRetryMaxAttempts  int
-	PushBackoffInitial    time.Duration
-	PushBackoffMax        time.Duration
-	PushBackoffMultiplier float64
-	PushBackoffJitter     float64
-	PushRateLimitRPS      float64
-	PushRateLimitBurst    int
-	OutboxPollInterval    time.Duration
-	OutboxBatchSize       int
+	PushRetryMaxAttempts        int
+	PushBackoffInitial          time.Duration
+	PushBackoffMax              time.Duration
+	PushBackoffMultiplier       float64
+	PushBackoffJitter           float64
+	PushRateLimitRPS            float64
+	PushRateLimitBurst          int
+	PushBreakerFailureThreshold int
+	PushBreakerOpenTimeout      time.Duration
+	PushBreakerSuccessThreshold int
+	OutboxPollInterval          time.Duration
+	OutboxBatchSize             int
 
 	WatchPositionsBuffer       int
 	WatchPositionsDrainTimeout time.Duration
@@ -91,15 +94,18 @@ func Load() (Config, error) {
 		ConsumerWorkers:         r.positiveInt("CONSUMER_WORKERS"),
 		ConsumerReconnectDelay:  r.duration("CONSUMER_RECONNECT_DELAY"),
 
-		PushRetryMaxAttempts:  r.positiveInt("PUSH_RETRY_MAX_ATTEMPTS"),
-		PushBackoffInitial:    r.duration("PUSH_BACKOFF_INITIAL"),
-		PushBackoffMax:        r.duration("PUSH_BACKOFF_MAX"),
-		PushBackoffMultiplier: r.floatInRange("PUSH_BACKOFF_MULTIPLIER", 1, math.MaxFloat64),
-		PushBackoffJitter:     r.floatInRange("PUSH_BACKOFF_JITTER", 0, 1),
-		PushRateLimitRPS:      r.floatInRange("PUSH_RATE_LIMIT_RPS", 0, math.MaxFloat64),
-		PushRateLimitBurst:    r.positiveInt("PUSH_RATE_LIMIT_BURST"),
-		OutboxPollInterval:    r.duration("OUTBOX_POLL_INTERVAL"),
-		OutboxBatchSize:       r.positiveInt("OUTBOX_BATCH_SIZE"),
+		PushRetryMaxAttempts:        r.positiveInt("PUSH_RETRY_MAX_ATTEMPTS"),
+		PushBackoffInitial:          r.duration("PUSH_BACKOFF_INITIAL"),
+		PushBackoffMax:              r.duration("PUSH_BACKOFF_MAX"),
+		PushBackoffMultiplier:       r.floatInRange("PUSH_BACKOFF_MULTIPLIER", 1, math.MaxFloat64),
+		PushBackoffJitter:           r.floatInRange("PUSH_BACKOFF_JITTER", 0, 1),
+		PushRateLimitRPS:            r.floatInRange("PUSH_RATE_LIMIT_RPS", 0, math.MaxFloat64),
+		PushRateLimitBurst:          r.positiveInt("PUSH_RATE_LIMIT_BURST"),
+		PushBreakerFailureThreshold: r.positiveInt("PUSH_BREAKER_FAILURE_THRESHOLD"),
+		PushBreakerOpenTimeout:      r.duration("PUSH_BREAKER_OPEN_TIMEOUT"),
+		PushBreakerSuccessThreshold: r.positiveInt("PUSH_BREAKER_SUCCESS_THRESHOLD"),
+		OutboxPollInterval:          r.duration("OUTBOX_POLL_INTERVAL"),
+		OutboxBatchSize:             r.positiveInt("OUTBOX_BATCH_SIZE"),
 
 		WatchPositionsBuffer:       32,
 		WatchPositionsDrainTimeout: time.Second,

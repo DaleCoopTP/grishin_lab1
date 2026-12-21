@@ -11,6 +11,9 @@ import (
 )
 
 const (
+	envPushBreakerFailures   = "PUSH_BREAKER_FAILURE_THRESHOLD"
+	envPushBreakerTimeout    = "PUSH_BREAKER_OPEN_TIMEOUT"
+	envPushBreakerSuccesses  = "PUSH_BREAKER_SUCCESS_THRESHOLD"
 	envPushAttemptTimeout    = "PUSH_ATTEMPT_TIMEOUT"
 	envPushRetryMaxAttempts  = "PUSH_RETRY_MAX_ATTEMPTS"
 	envPushBackoffInitial    = "PUSH_BACKOFF_INITIAL"
@@ -47,6 +50,9 @@ const (
 
 func validEnv() map[string]string {
 	return map[string]string{
+		envPushBreakerFailures:       "5",
+		envPushBreakerTimeout:        "10s",
+		envPushBreakerSuccesses:      "2",
 		"HTTP_ADDR":                  ":8080",
 		"HTTP_READ_TIMEOUT":          "15s",
 		"HTTP_READ_HEADER_TIMEOUT":   "5s",
@@ -208,6 +214,10 @@ func TestLoadResilienceSettings(t *testing.T) {
 	if cfg.PushRateLimitRPS != 20 || cfg.PushRateLimitBurst != 40 {
 		t.Fatalf("unexpected rate limit: %g RPS, burst %d", cfg.PushRateLimitRPS, cfg.PushRateLimitBurst)
 	}
+	if cfg.PushBreakerFailureThreshold != 5 || cfg.PushBreakerOpenTimeout != 10*time.Second ||
+		cfg.PushBreakerSuccessThreshold != 2 {
+		t.Fatalf("unexpected circuit breaker settings: %+v", cfg)
+	}
 	if cfg.OutboxPollInterval != time.Second || cfg.OutboxBatchSize != 100 {
 		t.Fatalf("unexpected outbox settings: %s, batch %d", cfg.OutboxPollInterval, cfg.OutboxBatchSize)
 	}
@@ -231,6 +241,9 @@ func TestLoadRejectsInvalidResilienceSettings(t *testing.T) {
 		{envPushAttemptTimeout, "0s"},
 		{envOutboxPollInterval, "0s"},
 		{envOutboxBatchSize, "0"},
+		{envPushBreakerFailures, "0"},
+		{envPushBreakerTimeout, "0s"},
+		{envPushBreakerSuccesses, "-1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.env+"="+tt.value, func(t *testing.T) {

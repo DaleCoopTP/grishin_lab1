@@ -25,6 +25,7 @@ import (
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/gateway/push"
 	"github.com/DaleCoopTP/grishin_lab1/internal/generated/push/v1"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/circuitbreaker"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/ratelimit"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
 )
@@ -95,9 +96,15 @@ func newFixture(t *testing.T, timeout time.Duration, stub pushServer) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	breaker, err := circuitbreaker.New(t.Context(), circuitbreaker.Config{
+		FailureThreshold: 5, OpenTimeout: time.Second, SuccessThreshold: 1,
+	}, noop.NewMeterProvider().Meter("push-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	client, err := push.New(push.Config{
 		Address: listener.Addr().String(), RequestTimeout: timeout, AttemptTimeout: timeout,
-	}, policy, limiter, tracer, meter)
+	}, policy, limiter, breaker, tracer, meter)
 	if err != nil {
 		t.Fatal(err)
 	}
