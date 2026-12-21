@@ -20,7 +20,7 @@ import (
 const tripCompletedType = "trip.completed"
 
 type TripEvents struct {
-	producer recordProducer
+	publish  func(context.Context, *kgo.Record) error
 	topic    string
 	timeout  time.Duration
 	logger   *slog.Logger
@@ -29,7 +29,7 @@ type TripEvents struct {
 	duration metric.Float64Histogram
 }
 
-func NewTripEvents(producer recordProducer, topic string, timeout time.Duration, logger *slog.Logger, meter metric.Meter, tracer trace.Tracer) (*TripEvents, error) {
+func NewTripEvents(publish func(context.Context, *kgo.Record) error, topic string, timeout time.Duration, logger *slog.Logger, meter metric.Meter, tracer trace.Tracer) (*TripEvents, error) {
 	count, err := meter.Int64Counter("tripgo.events.published", metric.WithUnit("{event}"))
 	if err != nil {
 		return nil, fmt.Errorf("create published events counter: %w", err)
@@ -38,14 +38,14 @@ func NewTripEvents(producer recordProducer, topic string, timeout time.Duration,
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka publish duration histogram: %w", err)
 	}
-	return &TripEvents{producer: producer, topic: topic, timeout: timeout, logger: logger, tracer: tracer, count: count, duration: duration}, nil
+	return &TripEvents{publish: publish, topic: topic, timeout: timeout, logger: logger, tracer: tracer, count: count, duration: duration}, nil
 }
 
 func (p *TripEvents) Completed(ctx context.Context, value trip.Trip) {
 	record, err := completedRecord(p.topic, value)
 	if err == nil {
 		started := time.Now()
-		err = p.publish(ctx, record)
+		err = p.publishCompletion(ctx, record)
 		p.duration.Record(ctx, time.Since(started).Seconds(), metric.WithAttributes(attribute.String("messaging.destination.name", p.topic)))
 	}
 	result := "ok"
@@ -57,12 +57,12 @@ func (p *TripEvents) Completed(ctx context.Context, value trip.Trip) {
 	p.count.Add(ctx, 1, metric.WithAttributes(attribute.String("event_type", tripCompletedType), attribute.String("result", result)))
 }
 
-func (p *TripEvents) publish(ctx context.Context, record *kgo.Record) error {
-	// The trip is already committed. Give the broker a bounded attempt even if
+func (p *TripEvents) publishCompletion(ctx context.Context, record *kgo.Record) error {
+	// The trip is already committed. Allow bounded publication even if
 	// the caller disconnects.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
 	defer cancel()
-	return PublishTraced(ctx, p.producer, record, p.tracer)
+	return publishTraced(ctx, record, p.tracer, p.publish)
 }
 
 type tripCompletedEvent struct {

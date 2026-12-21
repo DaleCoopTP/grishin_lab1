@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
 	grpchealth "google.golang.org/grpc/health"
@@ -118,26 +117,27 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	if err != nil {
 		return nil, err
 	}
-	broker, err := kafka.NewProducer(cfg.BrokerBrokers, cfg.BrokerRequestTimeout)
-	if err != nil {
-		return nil, err
-	}
-	closeBroker = broker.Close
-	kafkaTracer := sdk.Traces.Tracer("trip-service/kafka")
-	tripPublisher, err := kafka.NewTripEvents(broker, cfg.TripEventsTopic, cfg.BrokerRequestTimeout, logger, meter, kafkaTracer)
-	if err != nil {
-		return nil, err
-	}
-	positionEvents, err := telemetry.NewPositionEvents(meter, logger)
-	if err != nil {
-		return nil, err
-	}
 	retryPolicy, err := retry.New(retry.Config{
 		MaxAttempts: cfg.PushRetryMaxAttempts, Initial: cfg.PushBackoffInitial, Max: cfg.PushBackoffMax,
 		Multiplier: cfg.PushBackoffMultiplier, Jitter: cfg.PushBackoffJitter,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create retry policy: %w", err)
+	}
+	broker, err := kafka.NewProducer(cfg.BrokerBrokers, cfg.BrokerRequestTimeout, retryPolicy)
+	if err != nil {
+		return nil, err
+	}
+	closeBroker = broker.Close
+	kafkaTracer := sdk.Traces.Tracer("trip-service/kafka")
+	publisher := kafka.NewPublisher(broker, retryPolicy)
+	tripPublisher, err := kafka.NewTripEvents(publisher.Publish, cfg.TripEventsTopic, cfg.BrokerRequestTimeout, logger, meter, kafkaTracer)
+	if err != nil {
+		return nil, err
+	}
+	positionEvents, err := telemetry.NewPositionEvents(meter, logger)
+	if err != nil {
+		return nil, err
 	}
 	pushLimiter, err := ratelimit.New(cfg.PushRateLimitRPS, cfg.PushRateLimitBurst, meter)
 	if err != nil {
@@ -166,9 +166,7 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 		return nil, err
 	}
 	createTrip := create.New(repository, txManager, events)
-	commandHandler, err := tripcommands.New(createTrip, func(ctx context.Context, record *kgo.Record) error {
-		return kafka.Publish(ctx, broker, record)
-	}, cfg.TripCommandsDLQTopic, cfg.BrokerRequestTimeout, logger, meter)
+	commandHandler, err := tripcommands.New(createTrip, publisher.Publish, cfg.TripCommandsDLQTopic, cfg.BrokerRequestTimeout, logger, meter)
 	if err != nil {
 		return nil, err
 	}

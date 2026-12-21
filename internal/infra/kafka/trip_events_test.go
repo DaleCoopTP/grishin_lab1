@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -72,31 +73,33 @@ func TestCompletedPublishesContractRecord(t *testing.T) {
 }
 
 func TestCompletedStopsWaitingForKafka(t *testing.T) {
-	producer := NewMockrecordProducer(gomock.NewController(t))
-	events, reader, logs := newTripEvents(t, producer, 20*time.Millisecond)
-	finished := time.Now().UTC()
-	value := trip.Trip{ID: uuid.New(), Status: trip.StatusCompleted, StartedAt: finished.Add(-time.Minute), FinishedAt: &finished}
-	var confirm func(*kgo.Record, error)
-	producer.EXPECT().TryProduce(gomock.Any(), gomock.Any(), gomock.Any()).
-		Do(func(_ context.Context, _ *kgo.Record, complete func(*kgo.Record, error)) { confirm = complete })
+	synctest.Test(t, func(t *testing.T) {
+		producer := NewMockrecordProducer(gomock.NewController(t))
+		events, reader, logs := newTripEvents(t, producer, 20*time.Millisecond)
+		finished := time.Now().UTC()
+		value := trip.Trip{ID: uuid.New(), Status: trip.StatusCompleted, StartedAt: finished.Add(-time.Minute), FinishedAt: &finished}
+		var confirm func(*kgo.Record, error)
+		producer.EXPECT().TryProduce(gomock.Any(), gomock.Any(), gomock.Any()).
+			Do(func(_ context.Context, _ *kgo.Record, complete func(*kgo.Record, error)) { confirm = complete })
 
-	events.Completed(t.Context(), value)
+		events.Completed(t.Context(), value)
 
-	assertPublicationMetrics(t, reader, "error")
-	if !strings.Contains(logs.String(), context.DeadlineExceeded.Error()) {
-		t.Fatalf("publication deadline was not logged: %s", logs)
-	}
-	// franz-go can finish an in-flight request after the caller stops waiting.
-	done := make(chan struct{})
-	go func() {
-		confirm(nil, nil)
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("late acknowledgement blocked the producer callback")
-	}
+		assertPublicationMetrics(t, reader, "error")
+		if !strings.Contains(logs.String(), context.DeadlineExceeded.Error()) {
+			t.Fatalf("publication deadline was not logged: %s", logs)
+		}
+		// franz-go can finish an in-flight request after the caller stops waiting.
+		done := make(chan struct{})
+		go func() {
+			confirm(nil, nil)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("late acknowledgement blocked the producer callback")
+		}
+	})
 }
 
 func TestPublishTracedReplacesOldTraceHeaders(t *testing.T) {
@@ -128,7 +131,8 @@ func newTripEvents(t *testing.T, producer *MockrecordProducer, timeout time.Dura
 	var logs bytes.Buffer
 	reader := sdkmetric.NewManualReader()
 	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test")
-	events, err := kafka.NewTripEvents(producer, eventsTopic, timeout, slog.New(slog.NewJSONHandler(&logs, nil)), meter, noop.NewTracerProvider().Tracer("test"))
+	publisher := kafka.NewPublisher(producer, testPublishPolicy(t))
+	events, err := kafka.NewTripEvents(publisher.Publish, eventsTopic, timeout, slog.New(slog.NewJSONHandler(&logs, nil)), meter, noop.NewTracerProvider().Tracer("test"))
 	if err != nil {
 		t.Fatal(err)
 	}

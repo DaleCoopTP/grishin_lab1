@@ -29,6 +29,7 @@ import (
 	"github.com/DaleCoopTP/grishin_lab1/internal/consumer/tripcommands"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/kafka"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
 )
 
 func TestKafkaCommands(t *testing.T) {
@@ -63,11 +64,16 @@ func TestKafkaCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	producer, err := kafka.NewProducer([]string{addr}, timeout)
+	policy, err := retry.New(retry.Config{MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: 2 * time.Second, Multiplier: 2, Jitter: 0.2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := kafka.NewProducer([]string{addr}, timeout, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer producer.Close()
+	publisher := kafka.NewPublisher(producer, policy)
 	admin := kadm.NewClient(client)
 	if _, err := admin.CreateTopic(ctx, 3, 1, nil, commands); err != nil {
 		t.Fatal(err)
@@ -113,7 +119,7 @@ func TestKafkaCommands(t *testing.T) {
 		if bytes.Equal(record.Value, broken) && badPublishAttempts.Add(1) == 1 {
 			return errors.New("DLQ write not confirmed")
 		}
-		return kafka.Publish(ctx, producer, record)
+		return publisher.Publish(ctx, record)
 	}, dlq, timeout, logger, meter)
 	if err != nil {
 		t.Fatal(err)
