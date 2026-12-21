@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	envPushAttemptTimeout    = "PUSH_ATTEMPT_TIMEOUT"
 	envPushRetryMaxAttempts  = "PUSH_RETRY_MAX_ATTEMPTS"
 	envPushBackoffInitial    = "PUSH_BACKOFF_INITIAL"
 	envPushBackoffMax        = "PUSH_BACKOFF_MAX"
@@ -66,6 +67,7 @@ func validEnv() map[string]string {
 		envQueueSize:                 "100",
 		envBatchSize:                 "100",
 		envPushAddr:                  pushAddr,
+		envPushAttemptTimeout:        "500ms",
 		envPushTimeout:               "1s",
 		envBrokerBrokers:             "localhost:19092, [::1]:29092",
 		envBrokerTimeout:             "3s",
@@ -112,8 +114,8 @@ func TestLoadReadsServiceSettings(t *testing.T) {
 	if cfg.PositionWorkers != 4 || cfg.PositionQueueSize != 100 || cfg.PositionScanBatchSize != 100 {
 		t.Fatalf("pool: got %d workers and queue %d", cfg.PositionWorkers, cfg.PositionQueueSize)
 	}
-	if cfg.PushGRPCAddr != pushAddr || cfg.PushRequestTimeout != time.Second {
-		t.Fatalf("push: got %q and %s", cfg.PushGRPCAddr, cfg.PushRequestTimeout)
+	if cfg.PushGRPCAddr != pushAddr || cfg.PushRequestTimeout != time.Second || cfg.PushAttemptTimeout != 500*time.Millisecond {
+		t.Fatalf("push: got %q, task timeout %s, attempt timeout %s", cfg.PushGRPCAddr, cfg.PushRequestTimeout, cfg.PushAttemptTimeout)
 	}
 	if !slices.Equal(cfg.BrokerBrokers, []string{"localhost:19092", "[::1]:29092"}) ||
 		cfg.BrokerRequestTimeout != 3*time.Second || cfg.TripEventsTopic != eventsTopic {
@@ -226,6 +228,7 @@ func TestLoadRejectsInvalidResilienceSettings(t *testing.T) {
 		{envPushRateLimitRPS, "0"},
 		{envPushRateLimitRPS, "NaN"},
 		{envPushRateLimitBurst, "-1"},
+		{envPushAttemptTimeout, "0s"},
 		{envOutboxPollInterval, "0s"},
 		{envOutboxBatchSize, "0"},
 	}

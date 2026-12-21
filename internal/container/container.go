@@ -33,6 +33,8 @@ import (
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/kafka"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/postgres/transaction"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/ratelimit"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
 	"github.com/DaleCoopTP/grishin_lab1/internal/infra/telemetry"
 	"github.com/DaleCoopTP/grishin_lab1/internal/positionstream"
 	triprepository "github.com/DaleCoopTP/grishin_lab1/internal/repository/trip"
@@ -130,7 +132,20 @@ func New(ctx context.Context, cfg config.Config) (_ *Container, err error) {
 	if err != nil {
 		return nil, err
 	}
-	pushClient, err := push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, sdk.Traces.Tracer("trip-service/push"), meter)
+	retryPolicy, err := retry.New(retry.Config{
+		MaxAttempts: cfg.PushRetryMaxAttempts, Initial: cfg.PushBackoffInitial, Max: cfg.PushBackoffMax,
+		Multiplier: cfg.PushBackoffMultiplier, Jitter: cfg.PushBackoffJitter,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create retry policy: %w", err)
+	}
+	pushLimiter, err := ratelimit.New(cfg.PushRateLimitRPS, cfg.PushRateLimitBurst, meter)
+	if err != nil {
+		return nil, err
+	}
+	pushClient, err := push.New(push.Config{
+		Address: cfg.PushGRPCAddr, RequestTimeout: cfg.PushRequestTimeout, AttemptTimeout: cfg.PushAttemptTimeout,
+	}, retryPolicy, pushLimiter, sdk.Traces.Tracer("trip-service/push"), meter)
 	if err != nil {
 		return nil, err
 	}

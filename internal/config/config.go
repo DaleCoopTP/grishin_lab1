@@ -33,6 +33,7 @@ type Config struct {
 	PositionScanBatchSize   int
 	PushGRPCAddr            string
 	PushRequestTimeout      time.Duration
+	PushAttemptTimeout      time.Duration
 	BrokerBrokers           []string
 	BrokerRequestTimeout    time.Duration
 	TripEventsTopic         string
@@ -80,6 +81,7 @@ func Load() (Config, error) {
 		PositionScanBatchSize:   r.positiveInt("POSITION_SCAN_BATCH_SIZE"),
 		PushGRPCAddr:            r.address("PUSH_GRPC_ADDR"),
 		PushRequestTimeout:      r.duration("PUSH_REQUEST_TIMEOUT"),
+		PushAttemptTimeout:      r.duration("PUSH_ATTEMPT_TIMEOUT"),
 		BrokerBrokers:           r.brokerAddresses("BROKER_BROKERS"),
 		BrokerRequestTimeout:    r.duration("BROKER_REQUEST_TIMEOUT"),
 		TripEventsTopic:         r.required("TRIP_EVENTS_TOPIC"),

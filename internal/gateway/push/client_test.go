@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -24,6 +25,8 @@ import (
 
 	"github.com/DaleCoopTP/grishin_lab1/internal/gateway/push"
 	"github.com/DaleCoopTP/grishin_lab1/internal/generated/push/v1"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/ratelimit"
+	"github.com/DaleCoopTP/grishin_lab1/internal/infra/retry"
 )
 
 const sendPushMethod = "tripgo.push.v1.PushService/SendPush"
@@ -84,7 +87,17 @@ func newFixture(t *testing.T, timeout time.Duration, stub pushServer) fixture {
 	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("push-test")
 	reader := sdkmetric.NewManualReader()
 	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("push-test")
-	client, err := push.New(listener.Addr().String(), timeout, tracer, meter)
+	policy, err := retry.New(retry.Config{MaxAttempts: 1, Initial: time.Millisecond, Max: time.Second, Multiplier: 2, Jitter: 0.2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limiter, err := ratelimit.New(20, 40, noop.NewMeterProvider().Meter("push-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := push.New(push.Config{
+		Address: listener.Addr().String(), RequestTimeout: timeout, AttemptTimeout: timeout,
+	}, policy, limiter, tracer, meter)
 	if err != nil {
 		t.Fatal(err)
 	}
