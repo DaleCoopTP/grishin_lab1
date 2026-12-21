@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"strconv"
@@ -41,6 +42,16 @@ type Config struct {
 	ConsumerWorkers         int
 	ConsumerReconnectDelay  time.Duration
 
+	PushRetryMaxAttempts  int
+	PushBackoffInitial    time.Duration
+	PushBackoffMax        time.Duration
+	PushBackoffMultiplier float64
+	PushBackoffJitter     float64
+	PushRateLimitRPS      float64
+	PushRateLimitBurst    int
+	OutboxPollInterval    time.Duration
+	OutboxBatchSize       int
+
 	WatchPositionsBuffer       int
 	WatchPositionsDrainTimeout time.Duration
 }
@@ -78,6 +89,16 @@ func Load() (Config, error) {
 		ConsumerWorkers:         r.positiveInt("CONSUMER_WORKERS"),
 		ConsumerReconnectDelay:  r.duration("CONSUMER_RECONNECT_DELAY"),
 
+		PushRetryMaxAttempts:  r.positiveInt("PUSH_RETRY_MAX_ATTEMPTS"),
+		PushBackoffInitial:    r.duration("PUSH_BACKOFF_INITIAL"),
+		PushBackoffMax:        r.duration("PUSH_BACKOFF_MAX"),
+		PushBackoffMultiplier: r.floatInRange("PUSH_BACKOFF_MULTIPLIER", 1, math.MaxFloat64),
+		PushBackoffJitter:     r.floatInRange("PUSH_BACKOFF_JITTER", 0, 1),
+		PushRateLimitRPS:      r.floatInRange("PUSH_RATE_LIMIT_RPS", 0, math.MaxFloat64),
+		PushRateLimitBurst:    r.positiveInt("PUSH_RATE_LIMIT_BURST"),
+		OutboxPollInterval:    r.duration("OUTBOX_POLL_INTERVAL"),
+		OutboxBatchSize:       r.positiveInt("OUTBOX_BATCH_SIZE"),
+
 		WatchPositionsBuffer:       32,
 		WatchPositionsDrainTimeout: time.Second,
 	}
@@ -95,6 +116,9 @@ func Load() (Config, error) {
 	}
 	if cfg.TripCommandsTopic == cfg.TripCommandsDLQTopic {
 		return Config{}, fmt.Errorf("TRIP_COMMANDS_TOPIC and TRIP_COMMANDS_DLQ_TOPIC must be different")
+	}
+	if cfg.PushBackoffInitial > cfg.PushBackoffMax {
+		return Config{}, fmt.Errorf("PUSH_BACKOFF_INITIAL must not exceed PUSH_BACKOFF_MAX")
 	}
 	return cfg, nil
 }
@@ -174,6 +198,24 @@ func (r *envReader) positiveInt(name string) int {
 	}
 	if parsed <= 0 {
 		r.err = fmt.Errorf("%s must be positive", name)
+	}
+	return parsed
+}
+
+// floatInRange reads a finite value in (min, max].
+func (r *envReader) floatInRange(name string, min, max float64) float64 {
+	value := r.required(name)
+	if r.err != nil {
+		return 0
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		r.err = fmt.Errorf("%s: %w", name, err)
+		return 0
+	}
+	if !(parsed > min && parsed <= max) {
+		r.err = fmt.Errorf("%s must be greater than %g and at most %g", name, min, max)
+		return 0
 	}
 	return parsed
 }

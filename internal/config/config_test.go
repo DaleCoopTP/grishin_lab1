@@ -11,28 +11,37 @@ import (
 )
 
 const (
-	envGRPCAddr        = "GRPC_ADDR"
-	envCheckInterval   = "POSITION_CHECK_INTERVAL"
-	envStaleAfter      = "POSITION_STALE_AFTER"
-	envWorkers         = "POSITION_WORKERS"
-	envQueueSize       = "POSITION_QUEUE_SIZE"
-	envBatchSize       = "POSITION_SCAN_BATCH_SIZE"
-	envPushAddr        = "PUSH_GRPC_ADDR"
-	pushAddr           = "127.0.0.1:9095"
-	envPushTimeout     = "PUSH_REQUEST_TIMEOUT"
-	envBrokerBrokers   = "BROKER_BROKERS"
-	envBrokerTimeout   = "BROKER_REQUEST_TIMEOUT"
-	envEventsTopic     = "TRIP_EVENTS_TOPIC"
-	eventsTopic        = "trip.events.v1"
-	envCommandsTopic   = "TRIP_COMMANDS_TOPIC"
-	commandTopic       = "trip.commands.v1"
-	envDLQTopic        = "TRIP_COMMANDS_DLQ_TOPIC"
-	dlqTopic           = "trip.commands.v1.dlq"
-	envConsumerGroup   = "CONSUMER_GROUP"
-	envConsumerWorkers = "CONSUMER_WORKERS"
-	envReconnectDelay  = "CONSUMER_RECONNECT_DELAY"
-	envWatchBuffer     = "WATCH_POSITIONS_BUFFER"
-	envWatchDrain      = "WATCH_POSITIONS_DRAIN_TIMEOUT"
+	envPushRetryMaxAttempts  = "PUSH_RETRY_MAX_ATTEMPTS"
+	envPushBackoffInitial    = "PUSH_BACKOFF_INITIAL"
+	envPushBackoffMax        = "PUSH_BACKOFF_MAX"
+	envPushBackoffMultiplier = "PUSH_BACKOFF_MULTIPLIER"
+	envPushBackoffJitter     = "PUSH_BACKOFF_JITTER"
+	envPushRateLimitRPS      = "PUSH_RATE_LIMIT_RPS"
+	envPushRateLimitBurst    = "PUSH_RATE_LIMIT_BURST"
+	envOutboxPollInterval    = "OUTBOX_POLL_INTERVAL"
+	envOutboxBatchSize       = "OUTBOX_BATCH_SIZE"
+	envGRPCAddr              = "GRPC_ADDR"
+	envCheckInterval         = "POSITION_CHECK_INTERVAL"
+	envStaleAfter            = "POSITION_STALE_AFTER"
+	envWorkers               = "POSITION_WORKERS"
+	envQueueSize             = "POSITION_QUEUE_SIZE"
+	envBatchSize             = "POSITION_SCAN_BATCH_SIZE"
+	envPushAddr              = "PUSH_GRPC_ADDR"
+	pushAddr                 = "127.0.0.1:9095"
+	envPushTimeout           = "PUSH_REQUEST_TIMEOUT"
+	envBrokerBrokers         = "BROKER_BROKERS"
+	envBrokerTimeout         = "BROKER_REQUEST_TIMEOUT"
+	envEventsTopic           = "TRIP_EVENTS_TOPIC"
+	eventsTopic              = "trip.events.v1"
+	envCommandsTopic         = "TRIP_COMMANDS_TOPIC"
+	commandTopic             = "trip.commands.v1"
+	envDLQTopic              = "TRIP_COMMANDS_DLQ_TOPIC"
+	dlqTopic                 = "trip.commands.v1.dlq"
+	envConsumerGroup         = "CONSUMER_GROUP"
+	envConsumerWorkers       = "CONSUMER_WORKERS"
+	envReconnectDelay        = "CONSUMER_RECONNECT_DELAY"
+	envWatchBuffer           = "WATCH_POSITIONS_BUFFER"
+	envWatchDrain            = "WATCH_POSITIONS_DRAIN_TIMEOUT"
 )
 
 func validEnv() map[string]string {
@@ -68,6 +77,15 @@ func validEnv() map[string]string {
 		envReconnectDelay:            "1s",
 		envWatchBuffer:               "64",
 		envWatchDrain:                "2s",
+		envPushRetryMaxAttempts:      "3",
+		envPushBackoffInitial:        "100ms",
+		envPushBackoffMax:            "2s",
+		envPushBackoffMultiplier:     "2.0",
+		envPushBackoffJitter:         "0.2",
+		envPushRateLimitRPS:          "20",
+		envPushRateLimitBurst:        "40",
+		envOutboxPollInterval:        "1s",
+		envOutboxBatchSize:           "100",
 	}
 }
 
@@ -170,6 +188,54 @@ func TestLoadRejectsInvalidServiceSettings(t *testing.T) {
 			_, err := config.Load()
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("got error %v, want it to contain %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadResilienceSettings(t *testing.T) {
+	setEnv(t, validEnv())
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PushRetryMaxAttempts != 3 || cfg.PushBackoffInitial != 100*time.Millisecond ||
+		cfg.PushBackoffMax != 2*time.Second || cfg.PushBackoffMultiplier != 2 || cfg.PushBackoffJitter != 0.2 {
+		t.Fatalf("unexpected retry settings: %+v", cfg)
+	}
+	if cfg.PushRateLimitRPS != 20 || cfg.PushRateLimitBurst != 40 {
+		t.Fatalf("unexpected rate limit: %g RPS, burst %d", cfg.PushRateLimitRPS, cfg.PushRateLimitBurst)
+	}
+	if cfg.OutboxPollInterval != time.Second || cfg.OutboxBatchSize != 100 {
+		t.Fatalf("unexpected outbox settings: %s, batch %d", cfg.OutboxPollInterval, cfg.OutboxBatchSize)
+	}
+}
+
+func TestLoadRejectsInvalidResilienceSettings(t *testing.T) {
+	tests := []struct{ env, value string }{
+		{envPushRetryMaxAttempts, ""},
+		{envPushRetryMaxAttempts, "0"},
+		{envPushBackoffInitial, "0s"},
+		{envPushBackoffInitial, "3s"},
+		{envPushBackoffMax, "-1s"},
+		{envPushBackoffMultiplier, "1"},
+		{envPushBackoffMultiplier, "+Inf"},
+		{envPushBackoffJitter, "NaN"},
+		{envPushBackoffJitter, "0"},
+		{envPushBackoffJitter, "1.01"},
+		{envPushRateLimitRPS, "0"},
+		{envPushRateLimitRPS, "NaN"},
+		{envPushRateLimitBurst, "-1"},
+		{envOutboxPollInterval, "0s"},
+		{envOutboxBatchSize, "0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.env+"="+tt.value, func(t *testing.T) {
+			setEnv(t, validEnv())
+			t.Setenv(tt.env, tt.value)
+			_, err := config.Load()
+			if err == nil || !strings.Contains(err.Error(), tt.env) {
+				t.Fatalf("got error %v, want it to contain %q", err, tt.env)
 			}
 		})
 	}
