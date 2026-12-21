@@ -66,8 +66,14 @@ func (m *Manager) Do(ctx context.Context, fn func(ctx context.Context) error) (e
 }
 
 func (m *Manager) Executor(ctx context.Context) Executor {
-	if tx, ok := ctx.Value(m).(pgx.Tx); ok {
+	if tx, ok := m.ActiveExecutor(ctx); ok {
 		return tx
 	}
 	return m.pool
+}
+
+// ActiveExecutor returns the transaction bound to this context, if any.
+func (m *Manager) ActiveExecutor(ctx context.Context) (Executor, bool) {
+	tx, ok := ctx.Value(m).(pgx.Tx)
+	return tx, ok
 }
